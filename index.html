@@ -751,8 +751,22 @@ function findMemberSignature(fullNameStr){
 function getApprovalMapping(docType, companyCode){
   return state.approvalMappings.find(mp=>mp.docType===docType && String(mp.companyCode)===String(companyCode)) || null;
 }
+// the accountant skipped the reviewer (e.g. on leave) -> the doc went straight to the approver
+function reviewerWasSkipped_(d){
+  try{ return (JSON.parse((d&&d.historyLog)||'[]')||[]).some(h=>h && h.action==='skip_reviewer' && h.stage==='ผู้ตรวจสอบ'); }catch(e){ return false; }
+}
+// which approval tab must fix an item that the NEXT stage sent back
+//  - normal: approver rejected -> reviewer; reviewer rejected -> accountant
+//  - reviewer was skipped: approver rejected -> straight back to the accountant who sent it (never waits on the absent reviewer)
+function rejectOwnerTab_(d){
+  const s = d && d.status;
+  if(s==='ตีกลับแก้ไข(ผู้ตรวจสอบ)') return 'accountant';
+  if(s==='ตีกลับแก้ไข(ผู้อนุมัติ)') return reviewerWasSkipped_(d) ? 'accountant' : 'reviewer';
+  if(s==='ตีกลับแก้ไข(ผู้อนุมัติ2)') return 'approver';
+  return null;
+}
 function stageRoleForDoc(doc){
-  if(doc.status==='รอผู้ตรวจสอบ' || doc.status==='ตีกลับแก้ไข(ผู้อนุมัติ)') return 'reviewer';
+  if(doc.status==='รอผู้ตรวจสอบ' || (doc.status==='ตีกลับแก้ไข(ผู้อนุมัติ)' && !reviewerWasSkipped_(doc))) return 'reviewer';
   if(doc.status==='รอผู้อนุมัติ') return 'approver';
   if(doc.status==='รอผู้อนุมัติ2' || doc.status==='ตีกลับแก้ไข(ผู้อนุมัติ2)') return 'approver2';
   return null; // accountant stage (and any other status) is not mapping-restricted
@@ -2451,7 +2465,8 @@ function userCompanyOptions(){
 /* ---- Deep-linking straight to one document (e.g. from an email notification link) ---- */
 // which approval-group tab a document's current status belongs under, so a notification
 // email link can land the reader exactly where they'd act on it
-function statusToApprovalTab_(status){
+function statusToApprovalTab_(status, doc){
+  if(doc && rejectOwnerTab_(doc)) return rejectOwnerTab_(doc);
   const map = {
     'รอนักบัญชี':'accountant',
     'ตีกลับแก้ไข(ผู้ตรวจสอบ)':'accountant',
@@ -2476,7 +2491,7 @@ function getLinkedDocIdFromUrl_(){
 function openDocFromLink(docId){
   const doc = state.documents.find(d=>String(d.id)===String(docId));
   if(!doc){ showToast('ไม่พบเอกสาร ID ' + docId + ' หรือคุณไม่มีสิทธิ์เข้าถึงเอกสารนี้'); return; }
-  const tab = statusToApprovalTab_(doc.status);
+  const tab = statusToApprovalTab_(doc.status, doc);
   const canOpenTab = tab && (isAdmin() || allowedApprovalTabs().includes(tab));
   if(canOpenTab){
     state.view = 'approval';
@@ -2554,6 +2569,7 @@ function sidebarHTML(){
         ['admin-members','เพิ่ม Member'],
         ['admin-permissions','กำหนดสิทธิ์การใช้งาน'],
         ['admin-settings','ตั้งค่าทั่วไป'],
+        ['admin-documents','เอกสาร (ตาราง Sheet)'],
         ['admin-vendors','Vendor Master'],
         ['admin-accounts','บัญชีโอน (Payment)'],
         ['admin-notifications','แจ้งเตือนทางอีเมล'],
@@ -2614,6 +2630,7 @@ function topbarHTML(){
     'admin-permissions':['Admin · กำหนดสิทธิ์การใช้งาน','ผูก Role และรหัสบริษัทให้สมาชิก'],
     'admin-settings':['Admin · ตั้งค่าทั่วไป','จัดการรหัสบริษัทและประเภทเอกสาร'],
     'admin-accounts':['Admin · บัญชีโอน (Payment)','กำหนดบัญชีธนาคารที่การเงินใช้เลือกตอนยืนยันรวบจ่าย แยกตามบริษัท'],
+    'admin-documents':['Admin · เอกสาร (ตาราง Sheet)','ตรวจสอบและแก้ไขข้อมูลเอกสารได้โดยตรง แทนการเข้าไปแก้ใน Google Sheet'],
     'admin-vendors':['Admin · Vendor Master','จัดการรายชื่อ Vendor สำหรับใช้ค้นหาตอนอนุมัติเอกสาร'],
     'admin-notifications':['Admin · แจ้งเตือนทางอีเมล','ตั้งค่าการส่งอีเมลแจ้งเตือนนักบัญชี/ผู้ตรวจสอบ/ผู้อนุมัติ'],
   };
@@ -2646,6 +2663,7 @@ function viewHTML(){
     case 'admin-members': return adminMembersHTML();
     case 'admin-permissions': return adminPermissionsHTML();
     case 'admin-settings': return adminSettingsHTML();
+    case 'admin-documents': return isAdmin() ? adminDocumentsHTML() : '';
     case 'admin-vendors': return adminVendorsHTML();
     case 'admin-accounts': return adminAccountsHTML();
     case 'admin-notifications': return adminNotificationsHTML();
@@ -5059,7 +5077,7 @@ function accountingApprovalHTML(mode){
     <span style="font-size:11.5px;color:#C9C2AC;">เลือกบริษัทเพื่ออนุมัติทีละบริษัท</span>
   </div>`;
 
-  let list = state.documents.filter(d=> d.status===meta.status || (meta.extraStatus && d.status===meta.extraStatus) || (rejectBackStatus && d.status===rejectBackStatus));
+  let list = state.documents.filter(d=> d.status===meta.status || (meta.extraStatus && d.status===meta.extraStatus) || (rejectBackStatus && rejectOwnerTab_(d)===state.approvalTab));
   if(!isAdmin() && state.user.companyCodes && state.user.companyCodes.length){
     list = list.filter(d=>state.user.companyCodes.includes(d.companyCode));
   }
@@ -6662,7 +6680,8 @@ async function resubmitFromStage(id){
   const doc = state.documents.find(d=>d.id===id);
   if(!doc) return;
   if(!canActOnStage(doc)){ showToast('เอกสารนี้ถูกมอบหมายให้ผู้อื่นดำเนินการ คุณไม่มีสิทธิ์ทำรายการนี้'); return; }
-  const cfg = RESUBMIT_CFG[doc.status];
+  let cfg = RESUBMIT_CFG[doc.status];
+  if(cfg && doc.status==='ตีกลับแก้ไข(ผู้อนุมัติ)' && reviewerWasSkipped_(doc)) cfg = { next:'รอผู้อนุมัติ', actor:'accountantBy', date:'accountantDate', note:'accountantNote' };   // reviewer was skipped: the accountant resubmits straight to the approver
   if(!cfg) return;
   const noteEl = document.getElementById('note-'+id);
   const sapEl = document.getElementById('sap-'+id);
@@ -8894,6 +8913,131 @@ async function deletePaymentAccount(id){
 }
 
 /* ============================= ADMIN: VENDOR MASTER ============================= */
+
+/* ============================= ADMIN · DOCUMENT TABLE (mirror of the "Document" sheet) ============================= */
+// every column of the Document sheet (same order as Code.gs DOCUMENT_HEADERS); reportMarks (pen layers) is left out on purpose
+const ADM_DOC_COLS = ['id','docType','docName','comment','dueDate','linkFile','companyCode','docSAP','status','createdBy','createdDate','modifiedBy','modifiedDate','accountantBy','accountantDate','accountantNote','reviewerBy','reviewerDate','reviewerNote','approverBy','approverDate','approverNote','approver2By','approver2Date','approver2Note','approver3By','approver3Date','approver3Note','paymentBy','paymentDate','timeApprove','vatAmount','whtAmount','baseAmount','netAmount','docPayment','skipApprover','skipFinance','receivedBy','receivedDate','receiveVoucherId','receiveDocSap','trackClerkBy','trackClerkDate','trackAcct1By','trackAcct1Date','trackAcct2By','trackAcct2Date','trackClerkNote','trackAcct1Note','trackAcct2Note','payType','cancelledBy','cancelledDate','cancelNote','docPaymentLink','vendor','vendorName','taxCode','sapLines','sapText','webDocNo','manualBankAccount','manualBankName','historyLog','submittedAt'];
+const ADM_DOC_BASIC = ['id','docType','docName','companyCode','status','vendor','vendorName','docSAP','netAmount','dueDate','docPayment','payType','createdBy','modifiedBy','modifiedDate'];
+const ADM_DOC_LONG = ['comment','linkFile','docPaymentLink','sapLines','sapText','historyLog','accountantNote','reviewerNote','approverNote','approver2Note','approver3Note','cancelNote','trackClerkNote','trackAcct1Note','trackAcct2Note'];
+const ADM_PAGE = 50;
+function admEsc_(v){ return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function admDocFiltered_(){
+  const f = state.admDoc || (state.admDoc = { q:'', status:'', co:'', type:'', page:0, all:false });
+  const q = String(f.q||'').trim().toLowerCase();
+  let list = state.documents.filter(d=>{
+    if(f.status && String(d.status||'')!==f.status) return false;
+    if(f.co && String(d.companyCode||'')!==f.co) return false;
+    if(f.type && String(d.docType||'')!==f.type) return false;
+    if(!q) return true;
+    return ADM_DOC_COLS.some(k=>k!=='historyLog' && k!=='sapLines' && String(d[k]==null?'':d[k]).toLowerCase().includes(q)) || displayId(d.id).toLowerCase().includes(q);
+  });
+  list = list.slice().sort((a,b)=>{ const x=parseFloat(a.updatedAt)||0, y=parseFloat(b.updatedAt)||0; return (y-x) || String(b.id).localeCompare(String(a.id)); });
+  return list;
+}
+function adminDocumentsHTML(){
+  const f = state.admDoc || (state.admDoc = { q:'', status:'', co:'', type:'', page:0, all:false });
+  const list = admDocFiltered_();
+  const pages = Math.max(1, Math.ceil(list.length/ADM_PAGE));
+  if(f.page>=pages) f.page = pages-1;
+  const slice = list.slice(f.page*ADM_PAGE, f.page*ADM_PAGE+ADM_PAGE);
+  const cols = f.all ? ADM_DOC_COLS : ADM_DOC_BASIC;
+  const statuses = [...new Set(state.documents.map(d=>String(d.status||'')).filter(Boolean))].sort();
+  const cos = [...new Set(state.documents.map(d=>String(d.companyCode||'')).filter(Boolean))].sort();
+  const types = [...new Set(state.documents.map(d=>String(d.docType||'')).filter(Boolean))].sort();
+  const cell = (d,k)=>{ const v = String(d[k]==null?'':d[k]); const t = v.length>60 ? v.slice(0,60)+'…' : v; return `<td title="${admEsc_(v.slice(0,300))}" style="padding:7px 10px;vertical-align:middle;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${k==='id'?'position:sticky;left:0;background:var(--surface);font-weight:700;z-index:1;':''}">${admEsc_(k==='id'?displayId(d.id):t)}</td>`; };
+  const head = cols.map(k=>`<th style="white-space:nowrap;text-transform:none;font-family:'IBM Plex Mono',monospace;letter-spacing:0;${k==='id'?'position:sticky;left:0;background:var(--paper-white);z-index:2;':''}">${k}</th>`).join('');
+  const rows = slice.map(d=>`<tr style="cursor:pointer;" onclick="admOpenDoc('${d.id}')">${cols.map(k=>cell(d,k)).join('')}<td style="padding:5px 8px;vertical-align:middle;"><button class="btn btn-sm btn-outline" style="white-space:nowrap;" onclick="event.stopPropagation();admOpenDoc('${d.id}')">✎ แก้ไข</button></td></tr>`).join('') || `<tr class="empty-row"><td colspan="${cols.length+1}">ไม่พบเอกสาร</td></tr>`;
+  const sel = (id,label,val,arr,fn)=>`<div class="f-field"><label>${label}</label><select id="${id}" onchange="${fn}(this.value)"><option value="">ทั้งหมด</option>${arr.map(x=>`<option value="${admEsc_(x)}" ${val===x?'selected':''}>${admEsc_(x)}</option>`).join('')}</select></div>`;
+  return `
+  <div class="card">
+    <div class="helper" style="margin-bottom:10px;"><b>ข้อควรระวัง:</b> การแก้ไขที่นี่เขียนลง Sheet "Document" โดยตรง (ไม่ผ่านขั้นตอนอนุมัติ และไม่ส่งอีเมลแจ้งเตือน) — แก้สถานะ/วันที่/ผู้ลงนามเฉพาะเมื่อแน่ใจ ระบบจะบันทึกประวัติ "แก้ไขโดย Admin" ไว้ให้ในเอกสาร</div>
+    <div class="filter-bar">
+      <div class="f-field"><label>ค้นหา (ทุกคอลัมน์)</label><input id="adm-doc-q" type="text" placeholder="ID, ชื่อ, SAP, Vendor, Doc Payment, ผู้สร้าง, สถานะ…" value="${admEsc_(f.q)}" oninput="admDocSet('q', this.value)" style="width:320px;"></div>
+      ${sel('adm-doc-status','สถานะ',f.status,statuses,"admDocSetSel('status')")}
+      ${sel('adm-doc-co','บริษัท',f.co,cos,"admDocSetSel('co')")}
+      ${sel('adm-doc-type','ประเภท',f.type,types,"admDocSetSel('type')")}
+      <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;white-space:nowrap;align-self:flex-end;padding-bottom:9px;"><input type="checkbox" ${f.all?'checked':''} onchange="admDocToggleAll(this.checked)"> แสดงทุกคอลัมน์</label>
+      <button class="filter-clear" onclick="admDocClear()">ล้างตัวกรอง</button>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;margin:10px 0;font-size:12.5px;color:var(--ink-soft);">
+      <div>พบ ${list.length.toLocaleString('en-US')} จาก ${state.documents.length.toLocaleString('en-US')} รายการ · เรียงตามที่แก้ไขล่าสุด</div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="btn btn-sm btn-outline" ${f.page<=0?'disabled':''} onclick="admDocPage(-1)">‹ ก่อนหน้า</button>
+        <span>หน้า ${f.page+1} / ${pages}</span>
+        <button class="btn btn-sm btn-outline" ${f.page>=pages-1?'disabled':''} onclick="admDocPage(1)">ถัดไป ›</button>
+      </div>
+    </div>
+    <div class="table-scroll"><table class="data"><thead><tr>${head}<th></th></tr></thead><tbody>${rows}</tbody></table></div>
+  </div>`;
+}
+let admDocTimer_ = null;
+function admDocSet(k, v){ const f = state.admDoc; f[k] = v; f.page = 0; clearTimeout(admDocTimer_); admDocTimer_ = setTimeout(()=>{ const el = document.activeElement; const id = el && el.id; const pos = el && el.selectionStart; render(); if(id){ const n = document.getElementById(id); if(n){ n.focus(); try{ n.setSelectionRange(pos,pos); }catch(e){} } } }, 280); }
+function admDocSetSel(k){ const idMap = {status:'adm-doc-status', co:'adm-doc-co', type:'adm-doc-type'}; state.admDoc[k] = document.getElementById(idMap[k]).value; state.admDoc.page = 0; render(); }
+function admDocToggleAll(on){ state.admDoc.all = !!on; render(); }
+function admDocClear(){ state.admDoc = { q:'', status:'', co:'', type:'', page:0, all:state.admDoc.all }; render(); }
+function admDocPage(n){ state.admDoc.page = Math.max(0, state.admDoc.page + n); render(); }
+
+function admCloseDoc(){ const m = document.getElementById('adm-doc-modal'); if(m) m.remove(); }
+function admOpenDoc(id){
+  const d = state.documents.find(x=>x.id===id); if(!d) return;
+  admCloseDoc();
+  const statuses = [...new Set(state.documents.map(x=>String(x.status||'')).filter(Boolean))].sort();
+  const field = k=>{
+    const v = d[k]==null ? '' : String(d[k]);
+    const ro = (k==='id');
+    const wide = ADM_DOC_LONG.indexOf(k)!==-1;
+    const input = wide
+      ? `<textarea id="adm-f-${k}" rows="${k==='historyLog'||k==='sapLines'?6:2}" style="width:100%;font-family:${k==='historyLog'||k==='sapLines'?"'IBM Plex Mono',monospace":'inherit'};font-size:12px;" ${ro?'readonly':''}>${admEsc_(v)}</textarea>`
+      : `<input id="adm-f-${k}" type="text" value="${admEsc_(v)}" ${ro?'readonly style="background:var(--paper);"':''} ${k==='status'?'list="adm-status-list"':''} style="width:100%;">`;
+    return `<div class="field" style="${wide?'grid-column:1 / -1;':''}margin:0;"><label style="font-family:'IBM Plex Mono',monospace;">${k}</label>${input}</div>`;
+  };
+  const m = document.createElement('div');
+  m.id = 'adm-doc-modal';
+  m.className = 'cfm-bg';
+  m.style.cssText = 'display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:24px 12px;';
+  m.innerHTML = `<div class="cfm-box" style="max-width:980px;width:100%;text-align:left;">
+    <h3 style="margin:0 0 4px;">แก้ไขเอกสาร ${admEsc_(displayId(d.id))}</h3>
+    <div style="font-size:12.5px;color:var(--ink-soft);margin-bottom:12px;">${admEsc_(d.docName||'')} · แก้เฉพาะช่องที่ต้องการ — ระบบบันทึกเฉพาะช่องที่เปลี่ยน</div>
+    <datalist id="adm-status-list">${statuses.map(x=>`<option value="${admEsc_(x)}">`).join('')}</datalist>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px 14px;max-height:62vh;overflow:auto;padding:2px 6px 2px 2px;">${ADM_DOC_COLS.map(field).join('')}</div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px;">
+      <button class="btn btn-outline" onclick="admCloseDoc()">ปิด</button>
+      <button class="btn btn-primary" onclick="admSaveDoc('${d.id}')">💾 บันทึกการแก้ไข</button>
+    </div></div>`;
+  document.body.appendChild(m);
+}
+async function admSaveDoc(id){
+  if(!isAdmin()){ showToast('เฉพาะ Admin เท่านั้น'); return; }
+  const d = state.documents.find(x=>x.id===id); if(!d) return;
+  const changes = {};
+  ADM_DOC_COLS.forEach(k=>{
+    if(k==='id') return;
+    const el = document.getElementById('adm-f-'+k); if(!el) return;
+    const nv = el.value, ov = d[k]==null ? '' : String(d[k]);
+    if(nv!==ov) changes[k] = nv;
+  });
+  const keys = Object.keys(changes);
+  if(!keys.length){ showToast('ยังไม่มีการเปลี่ยนแปลง'); return; }
+  const short = v => { v = String(v==null?'':v).replace(/\s+/g,' '); return v.length>40 ? v.slice(0,40)+'…' : (v||'(ว่าง)'); };
+  const ok = await confirmBox_('ยืนยันแก้ไขข้อมูลเอกสาร', displayId(id)+'\n\n'+keys.map(k=>'• '+k+': '+short(d[k])+' → '+short(changes[k])).join('\n')+'\n\nบันทึกลง Sheet โดยตรง (ไม่ส่งอีเมลแจ้งเตือน)', 'บันทึก', 'approve');
+  if(!ok) return;
+  const patch = Object.assign({}, changes, { id, adminEdit:true, noNotify:true, modifiedBy:fullName(state.user), modifiedDate:nowStr() });
+  if(!('historyLog' in changes)) patch.historyLog = appendHistoryLog(d, { stage:'Admin', actor:fullName(state.user), date:nowStr(), note:'แก้ไขโดย Admin: '+keys.filter(k=>k!=='modifiedBy'&&k!=='modifiedDate').join(', '), action:'admin_edit' });
+  if(d.updatedAt) patch.expectUpdatedAt = d.updatedAt;
+  showBusyOverlay('กำลังบันทึก...');
+  const res = await apiCall('updateDocument', patch);
+  hideBusyOverlay();
+  if(!res || !res.success){
+    showToast(res && res.error==='changed_by_other' ? 'มีคนอื่นแก้เอกสารนี้ไปก่อนหน้านี้ — กดรีเฟรชแล้วเปิดแก้ไขใหม่' : ('บันทึกไม่สำเร็จ'+(res&&res.error?' ('+res.error+')':'')));
+    return;
+  }
+  const keep = Object.assign({}, patch); ['adminEdit','noNotify','expectUpdatedAt'].forEach(k=>delete keep[k]);
+  Object.assign(d, keep, res.document||{});
+  admCloseDoc();
+  showToast('บันทึกการแก้ไข '+displayId(id)+' เรียบร้อย');
+  render();
+}
+
 function adminVendorsHTML(){
   const vf = state.vendorAdminCo || 'all';
   const shown = state.vendors.filter(v=> vf==='all' ? true : (vf==='blank' ? !v.companyCode : v.companyCode===vf));
