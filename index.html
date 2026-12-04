@@ -3164,6 +3164,7 @@ function dashDocRowHTML(d){
     ? `<button class="icon-btn" style="color:var(--ink-soft);border-color:var(--ink-soft);" title="ยกเลิกเอกสาร (เอกสารซ้ำ/ผิดพลาด)" onclick="cancelDoc('${d.id}')">✕</button>` : '';
   const recallBtn = canRecallDoc_(d) ? `<button class="icon-btn" style="color:#b45309;border-color:#b45309;" title="ถอนกลับมาแก้ไข (ดึงกลับมาที่รอนักบัญชี เพื่อเลือกผู้ตรวจสอบ/ตัวเลือกใหม่แล้วส่งอีกครั้ง)" onclick="recallToAccountant('${d.id}')">↩</button>` : '';
   const pdfBtn = `<button class="icon-btn dl-icon" title="ดาวน์โหลด / พิมพ์ใบสรุปการอนุมัติ" onclick="openApprovalReport('${d.id}')">${DOWNLOAD_SVG}</button>`;
+  const toFinBtn = canSendToFinance_(d) ? `<button class="icon-btn" style="color:var(--forest);border-color:var(--forest);" title="ส่งเอกสารไปการเงิน (เปลี่ยนเป็นรอชำระเงิน) — สำหรับเอกสารที่เผลอเลือกไม่ส่งการเงิน" onclick="sendDocToFinance('${d.id}')"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/></svg></button>` : '';
   const cpl = dashCompleteView_();
   const payLinkBtn = (cpl && d.docPaymentLink) ? `<a class="icon-btn ql-payment" href="${String(d.docPaymentLink).replace(/"/g,'&quot;')}" target="_blank" rel="noopener" title="เปิดลิงก์เอกสารที่การเงินวางไว้ (สลิป/หลักฐานการโอน)">${PAYMENT_SLIP_SVG}</a>` : '';
   return `
@@ -3180,7 +3181,7 @@ function dashDocRowHTML(d){
       <td>${trailHTML(d)}</td>
       <td>${d.createdBy}</td>
       <td>${fmtDate(d.createdDate)}${agingHTML_(d)}</td>
-      <td style="text-align:right;white-space:nowrap;">${payLinkBtn} ${recallBtn} ${pencil} ${cancelBtn} ${pdfBtn}</td>
+      <td style="text-align:right;white-space:nowrap;">${payLinkBtn} ${recallBtn} ${toFinBtn} ${pencil} ${cancelBtn} ${pdfBtn}</td>
     </tr>`;
 }
 function openDashDocEdit(id){
@@ -6763,6 +6764,42 @@ async function forwardToSubmitter(id){
 
 // ถอนกลับ: นักบัญชีที่ส่งต่อเอกสารไปแล้ว (หรือ Admin) ดึงเอกสารที่ "ยังรอผู้ตรวจสอบ" กลับมาที่รอนักบัญชีได้เอง
 // (เช่น เลือกผู้ตรวจสอบผิด/ลืมเลือกกรณีหัวหน้าลา) — ทำได้เฉพาะตอนผู้ตรวจสอบยังไม่ได้ดำเนินการ
+/* ---- owner / Admin: send a Complete document that never went to finance (skip-finance picked by mistake) to "รอชำระเงิน" ---- */
+function docInAnyPv_(d){
+  const id = String(d.id);
+  return (state.paymentVouchers||[]).some(v=>{ try{ return pvDocIds(v).map(String).indexOf(id)!==-1; }catch(e){ return false; } });
+}
+function canSendToFinance_(d){
+  if(!state.user || !d || d.status!=='Complete') return false;
+  if(!(isAdmin() || (d.createdBy && d.createdBy===fullName(state.user)))) return false;
+  if(typeSkipLocked_(d.docType)) return false;                       // AR / via-Payment / types whose skip-finance is fixed by Admin
+  if(d.docPayment || d.receivedBy || d.receiveVoucherId) return false; // already paid / received
+  return !docInAnyPv_(d);                                             // never part of any Payment batch
+}
+async function sendDocToFinance(id){
+  const doc = state.documents.find(d=>d.id===id);
+  if(!doc) return;
+  if(!canSendToFinance_(doc)){ showToast('ส่งไปการเงินไม่ได้ — เอกสารนี้ไม่ใช่งานของคุณ หรือเคยเข้ากระบวนการจ่ายเงินแล้ว'); return; }
+  const ok = await confirmBox_('ส่งเอกสารไปการเงิน', displayId(id)+(doc.docName?'  '+doc.docName:'')+'\n\nเอกสารนี้ถูกเลือก "ไม่ส่งการเงิน" และ Complete ไปแล้ว\nต้องการเปลี่ยนเป็น "รอชำระเงิน" เพื่อส่งให้ฝ่ายการเงินดำเนินการจ่ายตามขั้นตอนปกติใช่หรือไม่?', 'ส่งไปการเงิน', 'approve');
+  if(!ok) return;
+  const who = fullName(state.user), when = nowStr();
+  const patch = {
+    id, status:'รอชำระเงิน', expectStatus:'Complete', skipFinance:'',
+    modifiedBy:who, modifiedDate:when,
+    historyLog: appendHistoryLog(doc, { stage:'การเงิน', actor:who, date:when, note:'ส่งเอกสารไปการเงิน (เดิมเลือกไม่ส่งการเงิน) — เปลี่ยนเป็นรอชำระเงิน', action:'send_to_finance' })
+  };
+  showBusyOverlay('กำลังส่งเอกสารไปการเงิน กรุณารอสักครู่...');
+  const res = await apiCall('updateDocument', patch);
+  hideBusyOverlay();
+  if(!res || !res.success){
+    if(res && res.error==='status_changed'){ showToast('สถานะเอกสารเปลี่ยนไปแล้ว กรุณารีเฟรชแล้วตรวจสอบอีกครั้ง'); await refreshData({light:true}); render(); return; }
+    showToast('ส่งไปการเงินไม่สำเร็จ ลองใหม่อีกครั้ง'); return;
+  }
+  Object.assign(doc, patch);
+  showToast('ส่ง '+displayId(id)+' ไปการเงินแล้ว — สถานะ รอชำระเงิน');
+  await refreshData({light:true});
+  render();
+}
 function canRecallDoc_(d){
   if(!state.user || !d || d.status!=='รอผู้ตรวจสอบ') return false;
   if(d.reviewerBy) return false;
