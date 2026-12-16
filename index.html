@@ -2570,6 +2570,7 @@ function sidebarHTML(){
         ['admin-permissions','กำหนดสิทธิ์การใช้งาน'],
         ['admin-settings','ตั้งค่าทั่วไป'],
         ['admin-documents','เอกสาร (ตาราง Sheet)'],
+        ['admin-aiprompt','Prompt ตรวจเอกสาร (Copilot)'],
         ['admin-vendors','Vendor Master'],
         ['admin-accounts','บัญชีโอน (Payment)'],
         ['admin-notifications','แจ้งเตือนทางอีเมล'],
@@ -2631,6 +2632,7 @@ function topbarHTML(){
     'admin-settings':['Admin · ตั้งค่าทั่วไป','จัดการรหัสบริษัทและประเภทเอกสาร'],
     'admin-accounts':['Admin · บัญชีโอน (Payment)','กำหนดบัญชีธนาคารที่การเงินใช้เลือกตอนยืนยันรวบจ่าย แยกตามบริษัท'],
     'admin-documents':['Admin · เอกสาร (ตาราง Sheet)','ตรวจสอบและแก้ไขข้อมูลเอกสารได้โดยตรง แทนการเข้าไปแก้ใน Google Sheet'],
+    'admin-aiprompt':['Admin · Prompt ตรวจเอกสาร (Copilot)','ดูและแก้ไขแม่แบบ Prompt ที่ใช้ตรวจเอกสารแนบกับใบสรุปการอนุมัติ'],
     'admin-vendors':['Admin · Vendor Master','จัดการรายชื่อ Vendor สำหรับใช้ค้นหาตอนอนุมัติเอกสาร'],
     'admin-notifications':['Admin · แจ้งเตือนทางอีเมล','ตั้งค่าการส่งอีเมลแจ้งเตือนนักบัญชี/ผู้ตรวจสอบ/ผู้อนุมัติ'],
   };
@@ -2664,6 +2666,7 @@ function viewHTML(){
     case 'admin-permissions': return adminPermissionsHTML();
     case 'admin-settings': return adminSettingsHTML();
     case 'admin-documents': return isAdmin() ? adminDocumentsHTML() : '';
+    case 'admin-aiprompt': return isAdmin() ? adminAiPromptHTML() : '';
     case 'admin-vendors': return adminVendorsHTML();
     case 'admin-accounts': return adminAccountsHTML();
     case 'admin-notifications': return adminNotificationsHTML();
@@ -3836,7 +3839,7 @@ function previewSaOwnReport(){
     vendor: (f.get('vendor')||'').trim(), vendorName: (f.get('vendorName')||'').trim(), payType: f.get('payType')||'',
     vatAmount: unformatMoney(f.get('vatAmount')||''), whtAmount: unformatMoney(f.get('whtAmount')||''),
     baseAmount: unformatMoney(f.get('baseAmount')||''), netAmount: unformatMoney(f.get('netAmount')||''), taxCode: f.get('taxCode')||'',
-    accountantBy: '', reviewerBy: '', approverBy: '', approver2By: '', approver3By: '', reportMarks: '[]',
+    accountantBy: '', reviewerBy: '', approverBy: '', approver2By: '', approver3By: '', reportMarks: '[]', aiCheck: '',
   };
   if(lines.length >= 2){
     lines.forEach((l,i)=>{ l.subId = d.id+'-'+(i+1); });
@@ -5139,6 +5142,7 @@ function accountingApprovalHTML(mode){
       const editBtn = canEditDocuments() ? `<button class="icon-btn edit-icon" title="แก้ไขรายละเอียดเอกสาร" onclick="openApprovalDocEdit('${d.id}')">${PENCIL_SVG}</button>` : '';
       const sapBtn = `<a class="icon-btn sap-link" title="เปิด SAP Fiori (FB03)" href="${SAP_FIORI_URL}" target="_blank" rel="noopener">SAP</a>`;
       const pdfBtn = `<button class="icon-btn dl-icon" title="ดาวน์โหลด / พิมพ์ใบสรุปการอนุมัติ" onclick="openApprovalReport('${d.id}')">${DOWNLOAD_SVG}</button>`;
+      const aiBtn = canMarkReport_(d) ? `<button class="icon-btn" title="${aiCheckOf_(d)?'มีผลตรวจ Copilot แล้ว — กดเพื่อดู/ตรวจใหม่':'ตรวจเอกสารแนบด้วย Copilot'}" onclick="openAiCheck('${d.id}')" style="font-size:15px;line-height:1;">🤖${aiCheckOf_(d)?'<span style="color:#0a7a2f;font-size:11px;">✓</span>':''}</button>` : '';
       const canAct = canActOnStage(d);
       const actionBtn = canAct
         ? `<button class="btn btn-sm btn-action" onclick="toggleRow('${d.id}')">${expanded?'ปิด':'ดำเนินการ'}</button>`
@@ -5256,7 +5260,7 @@ function accountingApprovalHTML(mode){
               <option value="VX" ${d.taxCode==='VX'?'selected':''}>VX (ไม่มี VAT)</option>
             </select>
           </td>
-          <td style="text-align:right;white-space:nowrap;">${editBtn} ${sapBtn} ${pdfBtn} ${actionBtn}${approvalTrackBoxHTML_(d)}</td>
+          <td style="text-align:right;white-space:nowrap;">${editBtn} ${sapBtn} ${pdfBtn} ${aiBtn} ${actionBtn}${approvalTrackBoxHTML_(d)}</td>
         </tr>`;
 
       let actionRow = '';
@@ -5468,7 +5472,7 @@ function toggleHdrBlock(id){
   if(box) box.style.display = state.hdrOpen[id] ? '' : 'none';
   if(btn){ const n = btn.querySelector('span') ? btn.querySelector('span').outerHTML : ''; btn.innerHTML = (state.hdrOpen[id]?'🙈 ซ่อน':'👁 แสดง')+' ข้อมูลเอกสาร SAP / ผู้รับเงิน '+n; }
 }
-function openApprovalReport(id, draft){
+function openApprovalReport(id, draft, opts){
   if(!sigReady_()) return;
   let d = draft || state.documents.find(x=>x.id===id);
   if(!d){ showToast('ไม่พบเอกสารนี้'); return; }
@@ -5488,7 +5492,7 @@ function openApprovalReport(id, draft){
   const money = n => n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
   let history = [];
   try{ history = d.historyLog ? JSON.parse(d.historyLog) : []; }catch(e){ history = []; }
-  const actionLabel = { approve:'✓ อนุมัติ/ส่งต่อ', reject:'↺ ตีกลับแก้ไข', resubmit:'↻ แก้ไขแล้วส่งต่อใหม่', recall:'↩ ถอนกลับมาแก้ไข', reject_to_submitter:'↺ ส่งกลับผู้วางบิล', skip_reviewer:'⏭ ข้ามขั้นตอน (ไม่พร้อม)', receive:'💰 ยืนยันรับเงิน', close_no_payment:'⏹ จบ Flow (ไม่ต้องจ่าย)' };
+  const actionLabel = { approve:'✓ อนุมัติ/ส่งต่อ', reject:'↺ ตีกลับแก้ไข', resubmit:'↻ แก้ไขแล้วส่งต่อใหม่', recall:'↩ ถอนกลับมาแก้ไข', reject_to_submitter:'↺ ส่งกลับผู้วางบิล', skip_reviewer:'⏭ ข้ามขั้นตอน (ไม่พร้อม)', receive:'💰 ยืนยันรับเงิน', close_no_payment:'⏹ จบ Flow (ไม่ต้องจ่าย)', ai_check:'🤖 ตรวจเอกสารแนบ (Copilot)' };
   const mappedSlots_ = approver2Slots(d);
   const slotName_ = n => { const m = state.members.find(x=>x.id===(mappedSlots_.find(z=>z.slot===n)||{}).id); return m ? fullName(m) : ''; };
   // signature block that also works when the person hasn't signed yet: blank line + the mapped name in grey
@@ -5516,7 +5520,9 @@ function openApprovalReport(id, draft){
       <td>-</td>
       <td style="white-space:pre-line;">${note||'-'}</td>
     </tr>`).join('');
-  const penInit_ = JSON.stringify({ docId:d.id, can:canMarkReport_(d), sig:reportSig_(d), marks:reportMarksOf_(d),
+  let aiInit_ = null;
+  if(!draft && canMarkReport_(d)){ try{ const vr_ = aiVendorRows_(d); aiInit_ = { prompt:aiBuildPrompt_(d, vr_), link:d.linkFile||'', nv:vr_.length, has:!!aiCheckOf_(d), auto:!!(opts&&opts.ai), admin:isAdmin() }; }catch(e){ aiInit_ = null; } }
+  const penInit_ = JSON.stringify({ docId:d.id, can:canMarkReport_(d), sig:reportSig_(d), marks:reportMarksOf_(d), ai:aiInit_,
     me:{ uid:(state.user&&state.user.id)||'', name:state.user?fullName(state.user):'', role:state.user?state.user.role:'' } }).replace(/</g,'\\u003c');
   const html = `<!DOCTYPE html><html lang="th"><head><meta charset="utf-8">
     <meta name="viewport" content="width=900, minimum-scale=0.3, maximum-scale=4, user-scalable=yes">
@@ -5532,6 +5538,13 @@ function openApprovalReport(id, draft){
       .pno{position:absolute;right:30px;bottom:8px;font-size:10px;color:#777;}
       .cont{font-size:12px;font-weight:700;margin:0 0 8px;color:#555;}
       #src{display:none;}
+      table.aitab thead th{text-align:left !important;}
+      table.aitab thead th:nth-child(3),table.aitab thead th:nth-child(4){text-align:right !important;}
+      .pno .pp{display:none;}
+      @media print{ .pno .ps{display:none;} .pno .pp{display:inline;} body.incai .pno .ps{display:inline;} body.incai .pno .pp{display:none;} .page.aiscr{display:none !important;} body.incai .page.aiscr{display:block !important;} body:not(.incai) .page.lastnoai{page-break-after:auto !important;break-after:auto !important;} }
+      .aihead h2{font-size:15px;margin:0 0 6px;}
+      .aitail{font-size:10.5px;white-space:pre-line;margin-top:8px;}
+      .aitail img{max-height:190px;max-width:100%;border:1px solid #bbb;margin-top:6px;}
       h1{font-size:18px;text-align:center;margin:0 0 10px;}
       .meta{font-size:11px;margin-bottom:12px;display:flex;flex-wrap:wrap;gap:4px 24px;}
       .meta span.label{color:#555;}
@@ -5554,6 +5567,19 @@ function openApprovalReport(id, draft){
       .pcv.on{pointer-events:auto;cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M3 25l1.5-6L19 4.5a2 2 0 0 1 2.8 0l1.7 1.7a2 2 0 0 1 0 2.8L9 23.5z' fill='%23ffd54a' stroke='%23222' stroke-width='1.4' stroke-linejoin='round'/%3E%3Cpath d='M3 25l1.5-6 4.5 4.5z' fill='%23f1c9a0' stroke='%23222' stroke-width='1.2' stroke-linejoin='round'/%3E%3Cpath d='M3 25l.9-3.6 2.7 2.7z' fill='%23222'/%3E%3C/svg%3E") 3 25, crosshair;touch-action:none;}
       .pcv.on.pan{touch-action:pan-x pan-y pinch-zoom;}
       .pcv.on.penhover{touch-action:none !important;}
+      #aiBar{position:fixed;left:50%;transform:translateX(-50%);bottom:10px;z-index:60;background:#fff;border:1px solid #94a3b8;border-radius:12px;box-shadow:0 6px 22px rgba(0,0,0,.3);padding:8px 12px;font-size:13px;width:min(980px,calc(100vw - 24px));display:none;text-align:left;}
+      #aiBar .aib2{margin:6px 0;} #aiBar .aib3{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;}
+      #aiBar button,#aiPanel button{border:1px solid #bbb;background:#fff;border-radius:8px;padding:5px 11px;cursor:pointer;font-size:13px;} #aiBar button.pri,#aiPanel button.pri{background:#1e3a5f;color:#fff;border-color:#1e3a5f;}
+      #aiBar button:disabled,#aiPanel button:disabled{opacity:.5;cursor:default;}
+      .aichip{margin:0 4px 4px 0 !important;font-weight:700;} .aichip.cw{background:#fff4e0 !important;border-color:#f59e0b !important;color:#92400e;} .aichip.ca{background:#e7f8ec !important;border-color:#16a34a !important;color:#166534;} .aichip.cr{background:#fde8e8 !important;border-color:#dc2626 !important;color:#991b1b;}
+      #aiPanel{position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:80;display:none;align-items:flex-start;justify-content:center;overflow:auto;padding:20px 10px;}
+      .aipbox{background:#fff;border-radius:12px;width:min(860px,100%);padding:16px 18px;text-align:left;font-size:13px;box-shadow:0 10px 40px rgba(0,0,0,.4);}
+      .aiph{display:flex;justify-content:space-between;align-items:center;font-size:15px;margin-bottom:6px;} .aips{color:#555;margin-bottom:8px;} .aist{font-weight:700;margin:10px 0 4px;}
+      .aipbox textarea{width:100%;font-size:12px;border:1px solid #bbb;border-radius:8px;padding:6px;font-family:Consolas,monospace;} .aibt{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0;} .aifile{border:1px solid #bbb;border-radius:8px;padding:5px 11px;cursor:pointer;} #aiMsg{color:#b45309;margin-top:6px;}
+      #aiToast{position:fixed;top:16px;left:50%;transform:translateX(-50%);background:#1e293b;color:#fff;padding:9px 16px;border-radius:10px;z-index:90;display:none;font-size:13px;max-width:90vw;}
+      .aigo{color:#1d4ed8;cursor:pointer;font-size:9.5px;text-decoration:underline;}
+      @media screen{ .aiprn{display:none !important;} table.data tr.aimk.aiwarn td{background:#fff4e0;} table.data tr.aimk.aiacc td{background:#eefaf1;} table.data tr.aimk.airej td{background:#fdecec;} table.data tr.aimk.aiwarn td:first-child{box-shadow:inset 5px 0 0 #f59e0b;} table.data tr.aimk.aiacc td:first-child{box-shadow:inset 5px 0 0 #16a34a;} table.data tr.aimk.airej td:first-child{box-shadow:inset 5px 0 0 #dc2626;} tr.aiflash td{background:#fde047 !important;} }
+      @media print{ #aiBar,#aiPanel,#aiToast,.aiui{display:none !important;} }
       #penBar{position:fixed;top:12px;right:14px;z-index:50;background:#fff;border:1px solid #ccc;border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.2);padding:6px 8px;display:flex;align-items:center;gap:6px;font-size:13px;zoom:1.3;}
       #penBar button{border:1px solid #ccc;background:#fff;border-radius:8px;padding:4px 9px;cursor:pointer;font-size:13px;}
       #penBar button.act{background:#fff3b0;border-color:#c9a400;}
@@ -5640,15 +5666,334 @@ function openApprovalReport(id, draft){
       ${(d.approver2By||slotName_(2)) ? chainSign_('ผู้อนุมัติ (ลำดับ 2)', d.approver2By, 'ผู้อนุมัติ', slotName_(2)) : ''}
       ${(d.approver3By||slotName_(3)) ? chainSign_('ผู้อนุมัติ (ลำดับ 3)', d.approver3By, 'ผู้อนุมัติ', slotName_(3)) : ''}
     </div>
+    ${aiReportBlockHTML_(d)}
   </div>
-  <div class="no-print"><button onclick="window.print()" style="padding:8px 20px;font-size:13px;">พิมพ์ / บันทึกเป็น PDF</button></div>
+  <div class="no-print"><button onclick="window.print()" style="padding:8px 20px;font-size:13px;">พิมพ์ / บันทึกเป็น PDF</button><label id="incaiLbl" style="margin-left:10px;font-size:13px;cursor:pointer;${aiCheckOf_(d)?'':'display:none;'}"><input type="checkbox" onchange="document.body.classList.toggle('incai',this.checked)"> รวมหน้าผลตรวจ Copilot ตอนพิมพ์ / บันทึก PDF</label>${canMarkReport_(d) ? ` <button onclick="window.__aiOpen&&window.__aiOpen()" style="padding:8px 20px;font-size:13px;margin-left:8px;">🤖 ตรวจเอกสารแนบด้วย Copilot</button>` : ''}</div>
   <div id="penBar" class="no-print"></div>
   <script>window.__PEN = ${penInit_};<\/script>
   <script>${PEN_POPUP_JS_}<\/script>
   </body></html>`;
   const blob = new Blob([html], {type:'text/html'});
   const url = URL.createObjectURL(blob);
-  window.open(url, '_blank');
+  const w_ = window.open(url, '_blank');
+  if(w_){ window._rptWins = (window._rptWins||[]).filter(x=>{ try{ return !x.closed; }catch(e){ return false; } }); window._rptWins.push(w_); }
+}
+
+/* ============ Copilot cross-check: compare the SharePoint attachments with the approval summary ============
+   flow: button → modal shows a ready-made prompt (incl. the SharePoint folder link + a vendor table built from this document)
+         → user pastes it into Copilot → pastes Copilot's answer back → system reads the RESULT| lines, re-checks the amounts itself,
+         shows ✅/⚠ per vendor → user confirms → stored in Documents.aiCheck (JSON) → printed as the last page of the approval summary */
+const AI_TPL_DEFAULT_ = [
+'คุณคือผู้ช่วยตรวจเอกสารบัญชี',
+'ให้เปิดไฟล์ PDF จากโฟลเดอร์ SharePoint นี้ (ชื่อไฟล์คือรหัส Vendor):',
+'{{LINK}}',
+'แล้วเทียบกับ "ตารางใบสรุปการอนุมัติ" ที่ให้ไว้ท้ายข้อความนี้',
+'แต่ละไฟล์ PDF อาจรวมเอกสารหลายชนิด เช่น ใบวางบิล ใบแจ้งหนี้ ใบเสร็จรับเงิน ใบสำคัญรับเงิน ใบเสนอราคา ใบชั่ง สำเนาบัตรประชาชน หน้าสมุดบัญชี',
+'',
+'กติกา',
+'1. ตรวจทีละไฟล์ตามรหัส Vendor ในตาราง',
+'2. ระบุเอกสารที่พบในแต่ละไฟล์ ถ้าไม่พบเอกสารแสดงยอดเงินเลย (ใบวางบิล / ใบแจ้งหนี้ / ใบเสร็จ / ใบสำคัญรับเงิน / ใบเสนอราคา อย่างน้อย 1 ชนิด) ให้ใช้สถานะ CHECK',
+'3. เทียบกับตาราง 5 เรื่อง',
+'   - ชื่อผู้รับเงิน',
+'   - ยอดเงินในเอกสารแสดงยอด เทียบกับ "ยอดก่อนหัก" (Base + VAT) ไม่ใช่ยอดสุทธิ',
+'   - VAT ในเอกสาร เทียบกับ VAT ในตาราง',
+'   - WHT (หัก ณ ที่จ่าย) ในเอกสาร เทียบกับ WHT ในตาราง',
+'   - เลขบัญชีและธนาคาร ถ้าไม่พบใน PDF ให้ตอบ "ไม่พบ" และไม่ถือเป็นข้อผิดพลาด',
+'4. เงื่อนไขภาษีของระบบ ใช้ตรวจว่าตัวเลขในเอกสารสมเหตุสมผล',
+'   - Tax Code V7 และ D7 = VAT 7%: Base = ยอดรวม VAT x 100/107 และ VAT = ยอดรวม VAT - Base',
+'   - Tax Code VX = ไม่มี VAT (VAT ต้องเป็น 0)',
+'   - WHT มีอัตรามาตรฐาน 1%, 3%, 5% คิดจาก Base (ก่อน VAT)',
+'   - ยอดสุทธิ = Base + VAT - WHT',
+'   - "ยอดหักอื่น" (เช่น หักค่าน้ำมัน) เป็นรายการหักของบริษัท ให้เทียบเฉพาะยอดก่อนหักกับเอกสาร',
+'   ถ้าตัวเลขในเอกสารขัดกับเงื่อนไขนี้ ให้ใช้ CHECK และอธิบายสั้นๆ',
+'5. ห้ามเดา ถ้าอ่านไม่ชัดให้ตอบ UNREADABLE ถ้าไม่พบข้อมูลในไฟล์ให้ระบุ "ไม่พบ"',
+'6. Vendor ในตารางที่ไม่มีไฟล์ ให้ตอบ MISSING_FILE',
+'7. ไฟล์ในโฟลเดอร์ที่ไม่มี Vendor ในตาราง ให้ตอบ EXTRA_FILE',
+'8. ถ้าเปิดไฟล์ใดๆ ไม่ได้เลย ให้ตอบบรรทัดเดียวว่า NO_FILES_ACCESS',
+'9. สถานะ OK ใช้เมื่อ ชื่อตรง ยอดก่อนหักตรง VAT และ WHT ตรง และพบเอกสารแสดงยอดเงิน เท่านั้น',
+'   ถ้าบัญชี "ไม่ตรง" (ไม่ใช่ไม่พบ) ให้ใช้ CHECK',
+'   นอกจากนั้นให้ใช้ CHECK',
+'10. ใช้เฉพาะ "ตารางใบสรุปการอนุมัติ" ท้ายข้อความนี้เป็นข้อมูลอ้างอิงทั้งหมด ตารางนี้ครบทุก Vendor ของเอกสารแล้ว',
+'   ห้ามอ่านหรือเดาเพิ่มจากหน้าเว็บ ภาพหน้าจอ หรือใบสรุปที่เปิดอยู่ใน Copilot',
+'   EXTRA_FILE ใช้เฉพาะไฟล์ที่ไม่มีรหัสนั้นในตารางนี้เท่านั้น',
+'',
+'รูปแบบคำตอบ มี 2 ส่วนต่อกัน',
+'',
+'ส่วนที่ 1 สำหรับคนอ่าน',
+'- ตารางสรุป คอลัมน์: Vendor | ยอดในใบสรุป | ยอดใน PDF | เอกสารที่พบ | ผล | หมายเหตุ',
+'  ใช้ ✅ ตรง, ⚠ ต้องตรวจ, ❌ ไม่พบไฟล์, ➕ ไฟล์นอกตาราง',
+'- ตารางต้องมีครบทุกบรรทัดเท่ากับ RESULT ในส่วนที่ 2 เรียงตามลำดับเดียวกัน',
+'- คอลัมน์ "หมายเหตุ" บอกเหตุผลสั้นๆ ของ ⚠ เช่น "ชื่อสะกดต่าง" "VAT ไม่ตรง" "ไม่พบใบแจ้งหนี้"',
+'- ตามด้วยหัวข้อ "ประเด็นที่พบและควรตรวจเพิ่ม" ไม่เกิน 5 ข้อ สั้นๆ',
+'',
+'ส่วนที่ 2 สำหรับระบบอ่าน',
+'- ท้ายคำตอบ ใส่ code block เดียว ภายในมี 2 ชนิดบรรทัด ชนิดละ 1 บรรทัดต่อ Vendor',
+'  RESULT|รหัสVendor|สถานะ|ชื่อ|บัญชี|ยอดในไฟล์|ยอดก่อนหักในใบสรุป|หมายเหตุสั้นๆ',
+'  DOCS|รหัสVendor|เอกสารที่พบ(คั่นด้วย /)|VATในไฟล์|WHTในไฟล์|ภาษี|หมายเหตุสั้นๆ',
+'  - สถานะ ใช้ได้เฉพาะ: OK, CHECK, UNREADABLE, MISSING_FILE, EXTRA_FILE',
+'  - ชื่อ บัญชี และ ภาษี ใช้ได้เฉพาะ: ตรง, ไม่ตรง, ไม่พบ',
+'  - VATในไฟล์ และ WHTในไฟล์ ใส่ตัวเลข ถ้าเอกสารระบุว่าไม่มีให้ใส่ 0.00 ถ้าหาไม่พบให้ใส่ "ไม่พบ"',
+'  - ตัวเลขไม่ใส่ comma ทศนิยม 2 ตำแหน่ง',
+'- บรรทัดสุดท้ายใน code block',
+'  SUMMARY|ทั้งหมด=n|OK=n|CHECK=n|อื่นๆ=n',
+'- ห้ามใส่ข้อความอื่นใน code block',
+'',
+'ตารางใบสรุปการอนุมัติ (เอกสาร {{ID}})',
+'{{TABLE}}'
+].join('\n');
+/* Admin can replace the template (Admin ▸ Prompt ตรวจเอกสาร) — stored in AppSettings.aiPromptTpl; empty = built-in default above */
+function aiTpl_(){ const t = state.appSettings && state.appSettings.aiPromptTpl; return (t && String(t).indexOf('{{TABLE}}')!==-1) ? String(t) : AI_TPL_DEFAULT_; }
+function aiCheckOf_(d){ try{ const o = JSON.parse((d&&d.aiCheck)||''); return (o && typeof o==='object') ? o : null; }catch(e){ return null; } }
+function aiMoney_(n){ return (parseFloat(n)||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}); }
+/* one entry per vendor group, same grouping as the yellow subtotal rows of the approval summary */
+function aiVendorRows_(d){
+  const num = v => parseFloat(v)||0, r2 = n => Math.round(n*100)/100;
+  const ls = parseSapLines(d);
+  const rows = ls.length>1 ? ls.map(l=>{ const vr = findVendor_(d.companyCode, l.vendor, l.vendorName);
+      return { vendor:l.vendor||'', vname:l.vendorName||'', acct:(vr&&vr.bankAccount)||l.bankAccount||'', bank:(vr&&vr.bankName)||l.bankName||'', base:num(l.base), vat:num(l.vat), wht:num(l.wht), net:num(l.net) }; })
+    : [{ vendor:d.vendor||'', vname:d.vendorName||'', acct:vendorBankAccountFor(d)||'', bank:vendorBankNameFor(d)||'', base:num(d.baseAmount), vat:num(d.vatAmount), wht:num(d.whtAmount), net:num(d.netAmount) }];
+  const order = [], groups = {};
+  rows.forEach(r=>{ const k = vendorGroupKey_({vendor:r.vendor, vname:r.vname}); if(!groups[k]){ groups[k]=[]; order.push(k); } groups[k].push(r); });
+  return order.map(k=>{ const g = groups[k], pos = g.filter(r=>r.base+r.vat>0);
+    const base = pos.reduce((t,r)=>t+r.base,0), vat = pos.reduce((t,r)=>t+r.vat,0), wht = g.reduce((t,r)=>t+r.wht,0), net = g.reduce((t,r)=>t+r.net,0);
+    const gross = base+vat;
+    return { code:g[0].vendor||'-', vname:g[0].vname, acct:g[0].acct, bank:g[0].bank, base:r2(base), vat:r2(vat), gross:r2(gross), wht:r2(wht), oth:r2(gross-wht-net), net:r2(net), n:g.length, nPos:pos.length, nDed:g.length-pos.length }; });
+}
+function aiTableText_(vrows){
+  const head = 'รหัส|ชื่อ|ธนาคารและเลขบัญชี|Base(ก่อน VAT)|VAT|ยอดก่อนหัก(Base+VAT)|WHT|ยอดหักอื่น|ยอดสุทธิ|รายการบวก|รายการหัก';
+  return head + '\n' + vrows.map(v=>[v.code, v.vname||'-', ((v.bank?v.bank+' ':'')+(v.acct||'')).trim()||'-', v.base.toFixed(2), v.vat.toFixed(2), v.gross.toFixed(2), v.wht.toFixed(2), v.oth.toFixed(2), v.net.toFixed(2), v.nPos, v.nDed].join('|')).join('\n');
+}
+function aiBuildPrompt_(d, vrows, tpl){
+  return (tpl||aiTpl_()).split('{{LINK}}').join(d.linkFile || '(เอกสารนี้ไม่มีลิงก์ไฟล์ — ให้เปิดโฟลเดอร์เอง)').split('{{ID}}').join(displayId(d.id)).split('{{TABLE}}').join(aiTableText_(vrows));
+}
+/* read the pasted answer: tolerant of line breaks being lost (splits on the RESULT| / SUMMARY| markers, not on newlines) */
+function aiParse_(text){
+  const t = String(text||'');
+  const num = s => { const x = parseFloat(String(s==null?'':s).replace(/[^0-9.\-]/g,'')); return isNaN(x) ? null : x; };
+  const re = /(RESULT|SUMMARY|DOCS)\|/g, hits = []; let m;
+  while((m = re.exec(t))) hits.push({ k:m[1], at:m.index, from:m.index+m[0].length });
+  const results = [], docs = {}; let summary = '';
+  hits.forEach((h,i)=>{
+    let seg = t.slice(h.from, i+1<hits.length ? hits[i+1].at : t.length);
+    seg = seg.split(/\r?\n|```/)[0].trim();
+    if(h.k==='SUMMARY'){ summary = seg; return; }
+    if(h.k==='DOCS'){ const g = seg.split('|'); if(g.length>=2){ (docs[String(g[0]).trim()] = docs[String(g[0]).trim()]||[]).push({ types:String(g[1]||'').trim(), vat:num(g[2]), wht:num(g[3]), tax:String(g[4]||'').trim(), note:g.slice(5).join('|').trim() }); } return; }
+    const f = seg.split('|');
+    if(f.length < 5) return;
+    results.push({ code:String(f[0]).trim(), status:String(f[1]).trim().toUpperCase(), nameRes:String(f[2]||'').trim(), acctRes:String(f[3]||'').trim(), file:num(f[4]), sumAmt:num(f[5]), note:f.slice(6).join('|').trim() });
+  });
+  let note = hits.length ? t.slice(0, hits[0].at) : t;
+  note = note.replace(/```[a-zA-Z]*\s*$/,'').trim();
+  return { results, docs, summary, note, noAccess: /NO_FILES_ACCESS/.test(t) };
+}
+/* final verdict per vendor: Copilot's status AND the system's own comparison of the file amount with the gross amount */
+function aiEval_(parsed, vrows){
+  const pool = {};
+  parsed.results.forEach(r=>{ (pool[r.code] = pool[r.code]||[]).push(r); });
+  const rows = vrows.map(v=>{
+    const r = (pool[v.code]||[]).shift();
+    if(!r) return { code:v.code, name:v.vname, sys:v.gross, file:null, s:'NOANSWER', why:'ไม่มีบรรทัดของ Vendor นี้ในคำตอบ' };
+    let s = 'OK', why = '';
+    if(r.status==='MISSING_FILE'){ s = 'MISSING'; why = r.note; }
+    else if(r.status==='UNREADABLE'){ s = 'UNREAD'; why = r.note; }
+    else {
+      const bad = [];
+      if(r.file==null) bad.push('ไม่พบยอดในไฟล์');
+      else if(Math.abs(r.file - v.gross) >= 0.005) bad.push('ยอดในไฟล์ '+aiMoney_(r.file)+' ต่างจากยอดก่อนหัก '+aiMoney_(v.gross));
+      if(r.nameRes==='ไม่ตรง') bad.push('ชื่อไม่ตรง');
+      if(r.acctRes==='ไม่ตรง') bad.push('บัญชีไม่ตรง');
+      if(r.status!=='OK' && !bad.length) bad.push('Copilot ให้สถานะ '+r.status);
+      if(bad.length){ s = 'WARN'; why = bad.join(', ')+(r.note?' · '+r.note:''); }
+    }
+    let dtypes = '';
+    const dl = (parsed.docs && parsed.docs[v.code]) || null, dd = dl && dl.shift();
+    if(dd){
+      dtypes = dd.types;
+      if(s==='OK' || s==='WARN'){
+        const bad2 = [];
+        if(!/ใบวางบิล|ใบแจ้งหนี้|ใบเสร็จ|ใบสำคัญรับเงิน|ใบเสนอราคา|invoice|receipt|quotation|bill/i.test(dd.types)) bad2.push('ไม่พบเอกสารแสดงยอด (ใบวางบิล/ใบแจ้งหนี้/ใบเสร็จ/ใบสำคัญรับเงิน/ใบเสนอราคา)');
+        if(dd.vat!=null && Math.abs(dd.vat - v.vat) >= 0.05) bad2.push('VAT ในไฟล์ '+aiMoney_(dd.vat)+' ต่างจากตาราง '+aiMoney_(v.vat));
+        if(dd.wht!=null && Math.abs(dd.wht - v.wht) >= 0.05) bad2.push('WHT ในไฟล์ '+aiMoney_(dd.wht)+' ต่างจากตาราง '+aiMoney_(v.wht));
+        if(dd.tax==='ไม่ตรง' && !bad2.length) bad2.push('ภาษีไม่ตรงตามเงื่อนไข'+(dd.note?' · '+dd.note:''));
+        if(bad2.length){ why = (s==='WARN' && why ? why+', ' : '') + bad2.join(', '); s = 'WARN'; }
+      }
+    }
+    return { code:v.code, name:v.vname, sys:v.gross, file:r.file, s, why, docs:dtypes };
+  });
+  const extra = []; Object.keys(pool).forEach(k=>pool[k].forEach(r=>extra.push(r.code)));
+  const ok = rows.filter(r=>r.s==='OK').length;
+  return { rows, extra, ok, warn:rows.length-ok };
+}
+function aiStatLabel_(s){ return s==='OK' ? '✅ ตรง' : s==='MISSING' ? '❌ ไม่พบไฟล์' : s==='UNREAD' ? '⚠ อ่านไม่ชัด' : s==='NOANSWER' ? '⚠ ไม่มีในผลตรวจ' : '⚠ ต้องตรวจ'; }
+/* ---- Copilot check is done inside the approval-summary window (report popup); this side parses / re-checks / saves on request ---- */
+/* image slot: today the (shrunk) picture is kept inside the record; when IT's server is ready, upload here and return { imgUrl } instead */
+async function aiStoreImage_(dataUrl){ return { img: dataUrl }; }
+const aiDrafts_ = {};   // docId -> { ev, note, img } : the result read from Copilot, waiting for the reviewer's decisions
+function openAiCheck(id){
+  const d = state.documents.find(x=>x.id===id); if(!d){ showToast('ไม่พบเอกสารนี้'); return; }
+  if(!canMarkReport_(d)){ showToast('เฉพาะผู้ตรวจสอบ / ผู้อนุมัติ ในขั้นตอนของตนเอง หรือ Admin'); return; }
+  openApprovalReport(id, null, { ai:true });
+}
+function aiRecFromEval_(ev, note, decs, img){
+  const me = fullName(state.user);
+  const dec = i => { const x = (decs && decs[i]) || {}; return { h:(x.h==='A'||x.h==='R')?x.h:'', hn:String(x.hn||'').trim().slice(0,120) }; };
+  const nonOkIdx = ev.rows.map((r,i)=>r.s!=='OK'?i:-1).filter(i=>i>=0);
+  const und = nonOkIdx.filter(i=>!dec(i).h).length;
+  const rec = { v:1, by:me, role:state.user.role, uid:state.user.id, date:nowStr(), n:ev.rows.length, ok:ev.ok, warn:ev.warn,
+    acc:nonOkIdx.filter(i=>dec(i).h==='A').length, rej:nonOkIdx.filter(i=>dec(i).h==='R').length, und:und, extra:ev.extra.length,
+    rows: ev.rows.map((r,i)=>Object.assign({ c:r.code, n:r.name||'', s:r.s, f:r.file, a:r.sys, d:(r.docs||'').slice(0,120), w:(r.why||'').slice(0,300) }, dec(i))), note:(note||'').slice(0,2500) };
+  if(img) rec.img = img;
+  return rec;
+}
+const AI_MSG_ = ['aiRead','aiEdit','aiSaveReq','aiAdmin'];
+window.addEventListener('message', async function(ev){
+  const m = ev.data;
+  if(!m || AI_MSG_.indexOf(m.type)<0 || !ev.source) return;
+  if(!(window._rptWins||[]).includes(ev.source)) return;     // only the approval-summary windows opened by this page
+  const reply = o => { try{ ev.source.postMessage(Object.assign({ type:'aiRes', rid:m.rid }, o), '*'); }catch(e){} };
+  if(m.type==='aiAdmin'){ if(isAdmin()){ try{ window.focus(); }catch(e){} goView('admin-aiprompt'); } return; }
+  const d = state.documents.find(x=>x.id===String(m.docId));
+  if(!d || !canMarkReport_(d)){ reply({ ok:false, error:'forbidden' }); return; }
+  try{
+    if(m.type==='aiRead'){
+      const p = aiParse_(String(m.text||'').slice(0,300000));
+      if(p.noAccess && !p.results.length){ reply({ ok:false, error:'noaccess' }); return; }
+      if(!p.results.length){ reply({ ok:false, error:'noresult' }); return; }
+      const e2 = aiEval_(p, aiVendorRows_(d));
+      const img = (typeof m.img==='string' && m.img.indexOf('data:image/jpeg;base64,')===0 && m.img.length<300000) ? m.img : '';
+      aiDrafts_[d.id] = { ev:e2, note:p.note, img };
+      reply({ ok:true, html:aiReportBlockHTML_(d, aiRecFromEval_(e2, p.note, [], img), true), n:e2.rows.length, warn:e2.warn });
+      return;
+    }
+    if(m.type==='aiEdit'){
+      const a = aiCheckOf_(d); if(!a || !a.rows){ reply({ ok:false, error:'nodata' }); return; }
+      aiDrafts_[d.id] = { ev:{ rows:a.rows.map(r=>({ code:r.c, name:r.n, sys:r.a, file:r.f, s:r.s, why:r.w, docs:r.d })), extra:new Array(a.extra||0).fill(''), ok:a.ok, warn:a.warn }, note:a.note||'', img:a.img||'' };
+      reply({ ok:true, html:aiReportBlockHTML_(d, a, true), n:a.rows.length, warn:a.warn });
+      return;
+    }
+    if(m.type==='aiSaveReq'){
+      const dr = aiDrafts_[d.id]; if(!dr){ reply({ ok:false, error:'nodraft' }); return; }
+      const me = fullName(state.user);
+      const rec = aiRecFromEval_(dr.ev, dr.note, Array.isArray(m.decs)?m.decs:[], '');
+      if(dr.img){ Object.assign(rec, await aiStoreImage_(dr.img)); }
+      let json = JSON.stringify(rec);
+      if(json.length > 45000 && rec.img){ delete rec.img; json = JSON.stringify(rec); showToast('ภาพใหญ่เกินกว่าจะเก็บในชีต — บันทึกเฉพาะข้อความ', 4000); }
+      if(json.length > 45000){ rec.note = rec.note.slice(0,800); json = JSON.stringify(rec); }
+      if(json.length > 45000){ reply({ ok:false, error:'too_large' }); return; }
+      const entry = { stage:state.user.role, actor:me, date:nowStr(), action:'ai_check', note:'ตรวจเอกสารแนบด้วย Copilot: ตรง '+rec.ok+' / ต้องตรวจ '+rec.warn+' (ยอมรับ '+rec.acc+' · ไม่ยอมรับ '+rec.rej+' · ยังไม่ตัดสิน '+rec.und+') จาก '+rec.n+' Vendor' };
+      const patch = { id:d.id, aiCheck:json, historyLog:appendHistoryLog(d, entry), noNotify:true, modifiedBy:me, modifiedDate:nowStr() };
+      const res = await apiCall('updateDocument', patch);
+      if(!res || !res.success){ reply({ ok:false, error:'server' }); return; }
+      const keep = Object.assign({}, patch); delete keep.noNotify;
+      Object.assign(d, keep, res.document||{});
+      delete aiDrafts_[d.id];
+      showToast('บันทึกผลตรวจ Copilot แล้ว');
+      reply({ ok:true, html:aiReportBlockHTML_(d), acc:rec.acc, rej:rec.rej, und:rec.und });
+      render();
+    }
+  }catch(e){ reply({ ok:false, error:'server' }); }
+});
+/* AI result page of the approval summary (rendered inside the report window; paged there like the main table).
+   edit=true → live draft: the reviewer picks accept / reject per ⚠ row right on the page (controls are screen-only; print shows the chosen text) */
+function aiReportBlockHTML_(d, recIn, edit){
+  const a = recIn || aiCheckOf_(d); if(!a) return '';
+  const e = t => String(t==null?'':t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  const selHTML = (i,h) => `<select data-dec="${i}" style="font-size:11px;width:100%;max-width:150px;"><option value=""${h?'':' selected'}>ยังไม่ตัดสิน</option><option value="A"${h==='A'?' selected':''}>ตรวจแล้ว ยอมรับ</option><option value="R"${h==='R'?' selected':''}>ไม่ยอมรับ (ต้องแก้ไข)</option></select>`;
+  const rows = (a.rows||[]).map((r,i)=>{
+    const warn = r.s!=='OK', h = r.h==='A'?'A':r.h==='R'?'R':'';
+    const decTxt = h==='A' ? 'ผู้ตรวจ: ✔ ยอมรับ' : h==='R' ? 'ผู้ตรวจ: ✖ ไม่ยอมรับ' : 'ยังไม่ตัดสิน';
+    const decCol = h==='A' ? '#0a7a2f' : h==='R' ? '#b91c1c' : '#888';
+    const st = !warn ? '' : edit
+      ? `<div class="aiui" style="margin-top:3px;">${selHTML(i,h)}</div><div class="aiprn d" style="font-weight:400;color:${decCol};font-size:9.5px;">${decTxt}</div>`
+      : `<div style="font-weight:400;color:${decCol};font-size:9.5px;">${decTxt}</div>`;
+    const nt = (warn && edit)
+      ? `<div class="aiui" style="margin-top:3px;"><input data-dn="${i}" type="text" maxlength="120" value="${e(r.hn||'')}" placeholder="หมายเหตุของผู้ตรวจ" style="width:100%;font-size:11px;"></div><div class="aiprn n" style="color:#444;">${r.hn?'ผู้ตรวจ: '+e(r.hn):''}</div>`
+      : (r.hn ? '<div style="color:#444;">ผู้ตรวจ: '+e(r.hn)+'</div>' : '');
+    return `<tr${warn?` data-warn="1" data-i="${i}" data-c="${e(r.c)}" data-h="${h}"`:''}><td>${e(r.c)}${warn?`<div class="aiui"><a class="aigo" data-go="${e(r.c)}">↑ ดูในใบสรุป</a></div>`:''}</td><td>${e(r.n)}</td><td class="n">${r.a==null?'-':aiMoney_(r.a)}</td><td class="n">${r.f==null?'-':aiMoney_(r.f)}</td><td>${e(r.d||'-')}</td><td style="font-weight:700;color:${r.s==='OK'?'#0a7a2f':'#b45309'};"><span style="white-space:nowrap;">${aiStatLabel_(r.s)}</span>${st}</td><td>${e(r.w||'')}${nt}</td></tr>`;
+  }).join('');
+  const note = String(a.note||'').trim();
+  const img = (a.img && /^data:image\/(jpeg|png);base64,/.test(a.img)) ? a.img : (a.imgUrl && /^https:\/\//.test(a.imgUrl) ? a.imgUrl : '');
+  return `<div class="aichk">
+    <div class="aihead"><h2>ผลการตรวจสอบเอกสารแนบ (ด้วย Copilot)${edit?' <span class="aiui" style="font-size:11px;font-weight:400;color:#b45309;">· ฉบับร่าง ยังไม่ได้บันทึก</span>':''}</h2>
+      <div class="meta"><div><span class="label">ยืนยันโดย:</span> <b>${e(a.by||'-')}${a.role?' ('+e(a.role)+')':''}</b></div><div><span class="label">เมื่อ:</span> <b>${e(a.date||'-')}</b></div><div><span class="label">ผล:</span> <b>ตรง ${a.ok!=null?a.ok:'-'} / ต้องตรวจ ${a.warn!=null?a.warn:'-'} (จาก ${a.n!=null?a.n:'-'} Vendor)${(!edit && a.acc!=null)?' · ผู้ตรวจยอมรับ '+a.acc+' · ไม่ยอมรับ '+a.rej+' · ยังไม่ตัดสิน '+a.und:''}</b></div></div></div>
+    <table class="data aitab"><colgroup><col style="width:8%"><col style="width:16%"><col style="width:10%"><col style="width:10%"><col style="width:15%"><col style="width:15%"><col style="width:26%"></colgroup>
+      <thead><tr><th>Vendor</th><th>ชื่อ</th><th style="text-align:right;">ยอดก่อนหัก (ใบสรุป)</th><th style="text-align:right;">ยอดในไฟล์</th><th>เอกสารที่พบ</th><th>ผล</th><th>หมายเหตุ</th></tr></thead><tbody>${rows}</tbody></table>
+    <div class="aitail"><div style="color:#666;">ผลจาก AI เป็นข้อสังเกตประกอบการตรวจ ผู้ยืนยันข้างต้นเป็นผู้รับผิดชอบผลการตรวจ</div>${note?'<div style="margin-top:6px;"><b>ข้อสังเกตจาก Copilot:</b> '+e(note.length>900?note.slice(0,900)+' …':note)+'</div>':''}${img?'<div><img src="'+e(img)+'" alt=""></div>':''}</div>
+  </div>`;
+}
+/* ---- Admin ▸ Prompt ตรวจเอกสาร (Copilot): view / edit the shared prompt template (stored in AppSettings.aiPromptTpl) ---- */
+function adminAiPromptHTML(){
+  if(!isAdmin()) return '';
+  const e = admEsc_, s = state.appSettings || {};
+  let meta = {}; try{ meta = JSON.parse(s.aiPromptTplMeta||'{}'); }catch(x){}
+  const custom = !!(s.aiPromptTpl && String(s.aiPromptTpl).indexOf('{{TABLE}}')!==-1);
+  const docs = state.documents.filter(d=>d.status!=='ยกเลิก' && parseSapLines(d).length>=1).sort((a,b)=>(parseFloat(b.updatedAt)||0)-(parseFloat(a.updatedAt)||0)).slice(0,80);
+  return `<div class="card">
+    <div class="eyebrow">Admin · Copilot</div>
+    <h3 style="margin-top:4px;">แม่แบบ Prompt สำหรับตรวจเอกสารแนบ</h3>
+    <div class="helper" style="display:block;">
+      ผู้ตรวจสอบ/ผู้อนุมัติกดปุ่ม 🤖 ในหน้าอนุมัติ ระบบจะนำแม่แบบนี้ไปแทนค่า แล้วให้คัดลอกไปวางใน Copilot<br>
+      <b>{{LINK}}</b> = ลิงก์โฟลเดอร์ SharePoint ของเอกสาร · <b>{{ID}}</b> = เลขที่เอกสาร · <b>{{TABLE}}</b> = ตาราง Vendor ที่ระบบสร้าง (จำเป็นต้องมี)<br>
+      ตัวอ่านผลของระบบรู้จักบรรทัดชนิด <b>RESULT|</b> <b>DOCS|</b> <b>SUMMARY|</b> ถ้าเปลี่ยนรูปแบบคำตอบส่วนนี้ ระบบอาจอ่านผลไม่ได้ ควรแก้เฉพาะกติกาการตรวจ
+    </div>
+    <div style="font-size:12.5px;margin:8px 0;">สถานะ: ${custom ? `<b style="color:#0a7a2f;">ใช้แม่แบบที่ Admin แก้ไว้</b> (โดย ${e(meta.by||'-')} เมื่อ ${e(meta.date||'-')})` : '<b>ใช้ค่าเริ่มต้นของระบบ</b> (เมื่อระบบอัปเดตค่าเริ่มต้น จะเปลี่ยนตามอัตโนมัติ)'}</div>
+    <textarea id="ai-adm-tpl" rows="30" style="width:100%;font-family:'IBM Plex Mono',monospace;font-size:12px;">${e(aiTpl_())}</textarea>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 14px;">
+      <button class="btn btn-primary" onclick="aiAdmSave()">💾 บันทึกแม่แบบ</button>
+      <button class="btn btn-outline" onclick="aiAdmLoadDefault()">โหลดค่าเริ่มต้นมาไว้ในช่อง (ยังไม่บันทึก)</button>
+      <button class="btn btn-outline" onclick="aiAdmReset()" ${custom?'':'disabled'}>↺ ยกเลิกที่แก้ไว้ กลับไปใช้ค่าเริ่มต้น</button>
+    </div>
+    <hr class="div">
+    <div style="font-weight:700;margin:8px 0 4px;">ดูตัวอย่าง Prompt ที่จะได้จากเอกสารจริง</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <select id="ai-adm-doc" style="min-width:320px;">${docs.map(d=>`<option value="${e(d.id)}">${e(displayId(d.id))} · ${e((d.docName||'').slice(0,50))}</option>`).join('')}</select>
+      <button class="btn btn-outline" onclick="aiAdmPreview()">ดูตัวอย่าง (ใช้ข้อความในช่องด้านบน)</button>
+      <button class="btn btn-outline" onclick="aiAdmCopyPreview()">📋 คัดลอกตัวอย่าง</button>
+    </div>
+    <textarea id="ai-adm-prev" rows="14" readonly style="width:100%;margin-top:8px;font-family:'IBM Plex Mono',monospace;font-size:12px;" placeholder="ตัวอย่างจะแสดงที่นี่"></textarea>
+  </div>`;
+}
+async function aiAdmSave(){
+  if(!isAdmin()) return;
+  const v = document.getElementById('ai-adm-tpl').value;
+  if(v.indexOf('{{TABLE}}')===-1){ showToast('แม่แบบต้องมี {{TABLE}} (ตำแหน่งที่ระบบใส่ตาราง Vendor)'); return; }
+  if(v.length > 40000){ showToast('แม่แบบยาวเกินไป (เกิน 40,000 ตัวอักษร)'); return; }
+  if(v.indexOf('{{LINK}}')===-1){
+    const ok = await confirmBox_('ไม่มี {{LINK}} ในแม่แบบ', 'Copilot จะไม่ได้รับลิงก์โฟลเดอร์ SharePoint ของเอกสาร\nต้องการบันทึกต่อไหม', 'บันทึกต่อ', 'warn');
+    if(!ok) return;
+  }
+  showBusyOverlay('กำลังบันทึกแม่แบบ...');
+  const meta = JSON.stringify({ by:fullName(state.user), date:nowStr() });
+  const r1 = await apiCall('saveAppSetting', { key:'aiPromptTpl', value:v });
+  const r2 = r1 && r1.success ? await apiCall('saveAppSetting', { key:'aiPromptTplMeta', value:meta }) : null;
+  hideBusyOverlay();
+  if(!r1 || !r1.success){ showToast('บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง'); return; }
+  state.appSettings.aiPromptTpl = v; if(r2 && r2.success) state.appSettings.aiPromptTplMeta = meta;
+  showToast('บันทึกแม่แบบแล้ว — ใช้กับการกดปุ่ม 🤖 ครั้งต่อไปของทุกคน');
+  render();
+}
+async function aiAdmReset(){
+  if(!isAdmin()) return;
+  const ok = await confirmBox_('กลับไปใช้ค่าเริ่มต้น', 'ข้อความที่ Admin แก้ไว้จะถูกลบ และใช้แม่แบบเริ่มต้นของระบบแทน', 'ยืนยัน', 'warn');
+  if(!ok) return;
+  showBusyOverlay('กำลังบันทึก...');
+  const r1 = await apiCall('saveAppSetting', { key:'aiPromptTpl', value:'' });
+  hideBusyOverlay();
+  if(!r1 || !r1.success){ showToast('บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง'); return; }
+  state.appSettings.aiPromptTpl = '';
+  showToast('กลับไปใช้ค่าเริ่มต้นแล้ว');
+  render();
+}
+function aiAdmLoadDefault(){ const t = document.getElementById('ai-adm-tpl'); if(t) t.value = AI_TPL_DEFAULT_; }
+function aiAdmPreview(){
+  const sel = document.getElementById('ai-adm-doc'), tpl = document.getElementById('ai-adm-tpl'), out = document.getElementById('ai-adm-prev');
+  if(!sel || !out) return;
+  const d = state.documents.find(x=>x.id===sel.value); if(!d){ showToast('เลือกเอกสารก่อน'); return; }
+  out.value = aiBuildPrompt_(d, aiVendorRows_(d), tpl.value);
+}
+async function aiAdmCopyPreview(){
+  const out = document.getElementById('ai-adm-prev'); if(!out || !out.value){ showToast('กด "ดูตัวอย่าง" ก่อน'); return; }
+  try{ await navigator.clipboard.writeText(out.value); showToast('คัดลอกแล้ว'); }catch(e){ out.removeAttribute('readonly'); out.select(); try{ document.execCommand('copy'); showToast('คัดลอกแล้ว'); }catch(e2){ showToast('คัดลอกอัตโนมัติไม่ได้'); } out.setAttribute('readonly',''); }
 }
 
 /* ---------- pen marks on the approval summary (display + saved per person; stored in Documents.reportMarks) ---------- */
@@ -5695,11 +6040,11 @@ const PEN_POPUP_JS_ = `(function(){
   var src = document.getElementById('src'), host = document.getElementById('pages'), wrap = document.getElementById('wrap');
   var COLORS = {black:'#111111', blue:'#1d4ed8', red:'#dc2626'};
   var s = 0.75, fingerDraw = false, touches = {}, pinching = false, pinchLast = null, lastPen = 0, hov = false, hovT = null;
-  var KEYS = [], KEYIDX = {}, droppedN = 0;
+  var KEYS = [], KEYIDX = {}, droppedN = 0, aiMode = false;
   var pages = [], mine = null, others = [], strokes = [], saved = '', color = 'red', tool = 'pen', drawing = null, open = false;
   var WPX = {1:1.5, 2:2.0, 3:3.0}, WLAB = {1:'บาง', 2:'กลาง', 3:'หนา'}, penW = 2;   // line width in page pixels; 2 (medium) is the default and is not stored
   function newPage(){
-    var pg = document.createElement('div'); pg.className = 'page';
+    var pg = document.createElement('div'); pg.className = 'page' + (aiMode ? ' aiscr' : '');
     var pc = document.createElement('div'); pc.className = 'pc'; pg.appendChild(pc);
     var cv = document.createElement('canvas'); cv.className = 'pcv'; pg.appendChild(cv);
     var no = document.createElement('div'); no.className = 'pno'; pg.appendChild(no);
@@ -5715,7 +6060,7 @@ const PEN_POPUP_JS_ = `(function(){
     var trail = src.querySelector('table.trail'), sign = src.querySelector('.sign-grid');
     var cur = newPage(); var h1c = h1.cloneNode(true), mc = meta.cloneNode(true); h1c.setAttribute('data-ai', String(rows.length)); mc.setAttribute('data-ai', String(rows.length+1)); cur.pc.appendChild(h1c); cur.pc.appendChild(mc);
     var NR = rows.length;
-    KEYS = rows.map(function(r, ri){ return r.getAttribute('data-k') || ('i'+ri); }).concat(['T','M','R','S','H']);   // stable identity of every anchor (same order as the numeric ids)
+    KEYS = rows.map(function(r, ri){ return r.getAttribute('data-k') || ('i'+ri); }).concat(['T','M','R','S','H','A']);   // stable identity of every anchor (same order as the numeric ids)
     KEYIDX = {}; KEYS.forEach(function(k, i){ if(KEYIDX[k]===undefined) KEYIDX[k] = i; });
     // anchor ids: 0..NR-1 table rows, NR title, NR+1 meta, NR+2 trail, NR+3 signatures, NR+4 table header
     function addTable(o){ var t = document.createElement('table'); t.className = 'data'; t.innerHTML = colg + thead + '<tbody></tbody>'; var th = t.querySelector('thead'); if(th) th.setAttribute('data-ai', String(NR+4)); o.pc.appendChild(t); o.tb = t.querySelector('tbody'); }
@@ -5729,7 +6074,24 @@ const PEN_POPUP_JS_ = `(function(){
     if(over(cur)){ cur.pc.removeChild(t2); nextPage(false); cur.pc.appendChild(t2); }
     var sg = sign.cloneNode(true); sg.setAttribute('data-ai', String(NR+3)); cur.pc.appendChild(sg);
     if(over(cur)){ cur.pc.removeChild(sg); nextPage(false); cur.pc.appendChild(sg); }
-    pages.forEach(function(o,i){ o.no.textContent = 'หน้า '+(i+1)+'/'+pages.length; });
+    var ai = src.querySelector('.aichk');
+    if(ai){
+      aiMode = true;
+      nextPage(false);
+      var at = ai.querySelector('table'), ar = [].slice.call(at.querySelectorAll('tbody > tr'));
+      var ah = ai.querySelector('.aihead').cloneNode(true); ah.setAttribute('data-ai', String(NR+5)); cur.pc.appendChild(ah);
+      var addAiTable = function(o){ var t = document.createElement('table'); t.className = 'data aitab'; t.innerHTML = at.querySelector('colgroup').outerHTML + at.querySelector('thead').outerHTML + '<tbody></tbody>'; o.pc.appendChild(t); o.tb = t.querySelector('tbody'); };
+      addAiTable(cur);
+      ar.forEach(function(r){ var c = r.cloneNode(true); cur.tb.appendChild(c); fitNums(c); if(over(cur) && cur.tb.children.length > 1){ cur.tb.removeChild(c); nextPage(false); addAiTable(cur); cur.tb.appendChild(c); } });
+      var tl = ai.querySelector('.aitail');
+      if(tl){ var tc = tl.cloneNode(true); cur.pc.appendChild(tc); if(over(cur)){ cur.pc.removeChild(tc); nextPage(false); cur.pc.appendChild(tc); } }
+    }
+    var nNon = pages.filter(function(o){ return !o.pg.classList.contains('aiscr'); }).length;
+    pages.forEach(function(o,i){
+      var isAi = o.pg.classList.contains('aiscr');
+      o.no.innerHTML = '<span class="ps">หน้า '+(i+1)+'/'+pages.length+'</span>' + (isAi ? '' : '<span class="pp">หน้า '+(i+1)+'/'+nNon+'</span>');
+      if(!isAi && i === nNon-1 && nNon < pages.length) o.pg.classList.add('lastnoai');
+    });
     applyScale();
   }
   function applyScale(){ AMAP = null; host.style.transform = 'scale('+s+')'; wrap.style.width = Math.round(1123*s)+'px'; wrap.style.height = Math.ceil(pages.length*(794+16)*s)+'px'; }
@@ -5876,7 +6238,7 @@ const PEN_POPUP_JS_ = `(function(){
       cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
     });
   }
-  window.addEventListener('beforeunload', function(e){ if(P.can && dirty() && !leaving){ e.preventDefault(); e.returnValue=''; } });
+  window.addEventListener('beforeunload', function(e){ if(((P.can && dirty()) || aiDirty) && !leaving){ e.preventDefault(); e.returnValue=''; } });
   function report(r){
     if(r && r.ok) alert('บันทึกรอยปากกาเรียบร้อย');
     else if(r && r.error==='too_large') alert('รอยปากกามากเกินไปจนบันทึกไม่ได้ กรุณาลบบางส่วนแล้วลองใหม่');
@@ -5896,6 +6258,7 @@ const PEN_POPUP_JS_ = `(function(){
   }
   var leaving = false;
   function closeFlow(){
+    if(aiDirty && !confirm('ผลตรวจ Copilot ยังไม่ได้บันทึก ปิดเลยหรือไม่?')) return;
     if(!dirty()){ leaving = true; window.close(); return; }
     if(confirm('คุณขีดรอยปากกาไว้แต่ยังไม่ได้บันทึกการตรวจสอบ\\n\\nกด OK = บันทึกการตรวจสอบแล้วปิด\\nกด ยกเลิก = ไม่บันทึก/กลับไปแก้')){
       var b = document.getElementById('pbClose'); if(b){ b.disabled = true; b.textContent = 'กำลังบันทึก...'; }
@@ -5958,13 +6321,220 @@ const PEN_POPUP_JS_ = `(function(){
     });
     return out;
   }
+
+  // ===== Copilot cross-check, done right on this page =====
+  var AI = P.ai || null, aiDirty = false, aiHasSaved = !!(AI && AI.has), aiCfOn = false, aiCur = -1, aiImgData = '', panel = null, tmrFlash = null;
+  function esc2(t){ return String(t==null?'':t).split('&').join('&amp;').split('<').join('&lt;').split('>').join('&gt;').split('"').join('&quot;'); }
+  function aiToast(t){ var el = document.getElementById('aiToast'); if(!el){ el = document.createElement('div'); el.id = 'aiToast'; el.className = 'no-print'; document.body.appendChild(el); } el.textContent = t; el.style.display = 'block'; clearTimeout(el._t); el._t = setTimeout(function(){ el.style.display = 'none'; }, 3500); }
+  function aiCall(type, extra){
+    return new Promise(function(resolve){
+      if(!window.opener){ resolve({ok:false, error:'no_opener'}); return; }
+      var rid = 'a'+Date.now()+Math.random(), done = false, k;
+      function on(ev){ var m = ev.data; if(m && m.type==='aiRes' && m.rid===rid){ done = true; window.removeEventListener('message', on); resolve(m); } }
+      window.addEventListener('message', on);
+      var msg = {type:type, rid:rid, docId:P.docId}; for(k in (extra||{})) msg[k] = extra[k];
+      window.opener.postMessage(msg, '*');
+      setTimeout(function(){ if(!done){ window.removeEventListener('message', on); resolve({ok:false, error:'timeout'}); } }, 40000);
+    });
+  }
+  function aiErr(e){
+    return e==='noaccess' ? 'Copilot แจ้งว่าเปิดไฟล์ไม่ได้ (NO_FILES_ACCESS) ตรวจสอบสิทธิ์เข้าโฟลเดอร์ SharePoint แล้วลองใหม่'
+      : e==='noresult' ? 'ไม่พบบรรทัด RESULT| ในคำตอบ ลองสั่ง Copilot ว่า "ตอบใหม่ตามรูปแบบ RESULT| ใน code block" แล้ววางอีกครั้ง'
+      : e==='no_opener' ? 'ไม่พบหน้าต่างระบบหลัก กรุณาเปิดใบสรุปจากระบบใหม่อีกครั้ง'
+      : e==='forbidden' ? 'ไม่มีสิทธิ์ตรวจในขั้นตอนนี้'
+      : e==='timeout' ? 'ระบบตอบช้าเกินไป ลองใหม่อีกครั้ง'
+      : e==='too_large' ? 'ข้อมูลผลตรวจใหญ่เกินไป บันทึกไม่ได้'
+      : 'ไม่สำเร็จ ลองใหม่อีกครั้ง';
+  }
+  function aiRows(){ return [].slice.call(host.querySelectorAll('.page.aiscr tr[data-warn]')); }
+  function decOf(tr){ return tr.getAttribute('data-h') || ''; }
+  function vendorIdx(){
+    if(!pages.length) return -1;
+    var ths = [].slice.call(pages[0].pg.querySelectorAll('thead th')), i;
+    for(i=0;i<ths.length;i++){ if(ths[i].textContent.trim()==='Vendor') return i; }
+    return -1;
+  }
+  // tint the lines of the summary table whose vendor needs a check (orange = undecided, green = accepted, red = rejected)
+  function markMain(){
+    var vi = vendorIdx(), st = {};
+    aiRows().forEach(function(tr){ st[tr.getAttribute('data-c')] = decOf(tr); });
+    [].forEach.call(host.querySelectorAll('.page:not(.aiscr) table.data tbody tr'), function(tr){
+      tr.classList.remove('aimk','aiwarn','aiacc','airej'); tr.removeAttribute('data-vc');
+      if(vi < 0 || tr.classList.contains('subtot') || tr.classList.contains('grand') || tr.children.length <= vi || tr.children[vi].colSpan > 1) return;
+      var code = tr.children[vi].textContent.trim(); if(!code) return;
+      tr.setAttribute('data-vc', code);
+    });
+  }
+  function flash(list){
+    [].forEach.call(host.querySelectorAll('.aiflash'), function(r){ r.classList.remove('aiflash'); });
+    list.forEach(function(r){ r.classList.add('aiflash'); });
+    clearTimeout(tmrFlash); tmrFlash = setTimeout(function(){ [].forEach.call(host.querySelectorAll('.aiflash'), function(r){ r.classList.remove('aiflash'); }); }, 2600);
+  }
+  function gotoMain(code){
+    var rs = [].slice.call(host.querySelectorAll('.page:not(.aiscr) tr[data-vc]')).filter(function(tr){ return tr.getAttribute('data-vc')===code; });
+    if(!rs.length){ aiToast('ไม่พบรายการ Vendor '+code+' ในตารางใบสรุป'); return; }
+    rs[0].scrollIntoView({block:'center', behavior:'smooth'}); flash(rs);
+  }
+  function gotoAi(i){
+    var rs = aiRows(); if(!rs[i]) return; aiCur = i;
+    rs[i].scrollIntoView({block:'center', behavior:'smooth'}); flash([rs[i]]);
+  }
+  function gotoNext(){
+    var rs = aiRows(), n = rs.length, k, i;
+    for(k=1;k<=n;k++){ i = (aiCur + k + n) % n; if(!decOf(rs[i])){ gotoAi(i); return; } }
+    aiToast('ตัดสินครบทุกรายการแล้ว — ติ๊กยืนยันแล้วกดบันทึกได้เลย');
+  }
+  function setDec(tr, v){
+    tr.setAttribute('data-h', v);
+    var s = tr.querySelector('select[data-dec]'); if(s && s.value !== v) s.value = v;
+    var p = tr.querySelector('.aiprn.d');
+    if(p){ p.textContent = v==='A' ? 'ผู้ตรวจ: ✔ ยอมรับ' : v==='R' ? 'ผู้ตรวจ: ✖ ไม่ยอมรับ' : 'ยังไม่ตัดสิน'; p.style.color = v==='A' ? '#0a7a2f' : v==='R' ? '#b91c1c' : '#888'; }
+  }
+  function afterDec(){ markMain(); updateBar(); }
+  function updateBar(){
+    if(!AI) return;
+    var b = document.getElementById('aiBar');
+    if(!b){
+      b = document.createElement('div'); b.id = 'aiBar'; b.className = 'no-print'; document.body.appendChild(b);
+      b.addEventListener('click', function(e){
+        var t = e.target, id = t.id, g = t.getAttribute && t.getAttribute('data-go');
+        if(g !== null && g !== undefined && t.classList.contains('aichip')){ gotoAi(parseInt(g,10)); return; }
+        if(id==='aiNext') gotoNext();
+        else if(id==='aiAll'){ aiRows().forEach(function(tr){ setDec(tr, 'A'); }); afterDec(); }
+        else if(id==='aiClr'){ aiRows().forEach(function(tr){ setDec(tr, ''); }); afterDec(); }
+        else if(id==='aiSv') doSave();
+        else if(id==='aiRe') openPanel();
+        else if(id==='aiEd') doEdit();
+      });
+      b.addEventListener('change', function(e){ if(e.target.id==='aiCf') aiCfOn = e.target.checked; });
+    }
+    if(!aiDirty && !aiHasSaved){ b.style.display = 'none'; document.body.style.paddingBottom = ''; return; }
+    var rows = aiRows(), a = 0, r = 0, h = '';
+    rows.forEach(function(tr){ var d = decOf(tr); if(d==='A') a++; else if(d==='R') r++; });
+    if(aiDirty){
+      h += '<div class="aib1"><b>🤖 ผลตรวจ Copilot (ฉบับร่าง ยังไม่บันทึก)</b> · ต้องตรวจ '+rows.length+' รายการ · ตัดสินแล้ว '+(a+r)+'/'+rows.length+' (ยอมรับ '+a+' · ไม่ยอมรับ '+r+')</div>';
+      if(rows.length){
+        h += '<div class="aib2">รายการที่ต้องตรวจ (กดเพื่อเลื่อนไปดู): ';
+        rows.forEach(function(tr,i){ var d = decOf(tr); h += '<button class="aichip '+(d==='A'?'ca':d==='R'?'cr':'cw')+'" data-go="'+i+'">'+(d==='A'?'✔ ':d==='R'?'✖ ':'⚠ ')+esc2(tr.getAttribute('data-c'))+'</button>'; });
+        h += '</div>';
+      }
+      h += '<div class="aib3">'+(rows.length ? '<button id="aiNext">⚠ ไปรายการถัดไป ▼</button><button id="aiAll">✔ ยืนยันยอมรับทุกข้อ</button><button id="aiClr">ล้างการตัดสิน</button>' : '')+
+        '<label><input type="checkbox" id="aiCf"'+(aiCfOn?' checked':'')+'> ข้าพเจ้าได้ตรวจผลนี้แล้ว ยืนยันให้บันทึกเป็นหน้าสุดท้ายของใบสรุป</label>'+
+        '<button id="aiSv" class="pri">💾 บันทึกผลตรวจ</button><button id="aiRe">🤖 วางคำตอบใหม่</button></div>';
+    } else {
+      h += '<div class="aib1"><b>🤖 มีผลตรวจ Copilot บันทึกไว้แล้ว</b> (อยู่หน้าสุดท้ายของใบสรุป) · ต้องตรวจ '+rows.length+' · ยอมรับ '+a+' · ไม่ยอมรับ '+r+' · ยังไม่ตัดสิน '+(rows.length-a-r)+'</div>'+
+        '<div class="aib3"><button id="aiEd">✏ แก้ไขการตัดสินใจ</button><button id="aiRe">🤖 ตรวจใหม่ (วางคำตอบใหม่)</button></div>';
+    }
+    b.innerHTML = h; b.style.display = 'block';
+    document.body.style.paddingBottom = Math.ceil(b.offsetHeight + 20) + 'px';
+    var lb = document.getElementById('incaiLbl'); if(lb) lb.style.display = (aiHasSaved || aiDirty) ? '' : 'none';
+  }
+  function rebuildAi(html){
+    var old = src.querySelector('.aichk'); if(old) old.parentNode.removeChild(old);
+    if(html){ var t = document.createElement('div'); t.innerHTML = html; var nb = t.firstElementChild; if(nb) src.appendChild(nb); }
+    pages.forEach(function(o){ if(o.pg.parentNode) o.pg.parentNode.removeChild(o.pg); });
+    pages = []; aiMode = false; aiCur = -1;
+    build(); wire(); sz(); render(); markMain();
+  }
+  function goAiPage(){ var ap = host.querySelector('.page.aiscr'); if(ap) ap.scrollIntoView({block:'start', behavior:'smooth'}); }
+  function doEdit(){
+    aiCall('aiEdit').then(function(r){
+      if(r && r.ok){ aiDirty = true; aiCfOn = false; rebuildAi(r.html); updateBar(); goAiPage(); }
+      else aiToast(aiErr(r && r.error));
+    });
+  }
+  function doSave(){
+    if(!aiCfOn){ aiToast('ติ๊กช่องยืนยันก่อนบันทึก'); return; }
+    var rows = aiRows(), n = 0, decs = [], und = 0;
+    [].forEach.call(host.querySelectorAll('.page.aiscr tr[data-warn]'), function(tr){ var i = parseInt(tr.getAttribute('data-i'),10); if(i+1 > n) n = i+1; });
+    var tot = 0; rows.forEach(function(tr){ tot++; });
+    var all = {};
+    rows.forEach(function(tr){ var i = parseInt(tr.getAttribute('data-i'),10), nt = tr.querySelector('input[data-dn]'); all[i] = {h:decOf(tr), hn:(nt ? nt.value.trim() : '')}; if(!decOf(tr)) und++; });
+    for(var i=0;i<n;i++) decs.push(all[i] || {h:'', hn:''});
+    if(und > 0 && !confirm('ยังมี '+und+' รายการที่ต้องตรวจ แต่ยังไม่ได้เลือก ยอมรับ / ไม่ยอมรับ'+String.fromCharCode(10)+'หน้าผลตรวจจะแสดงเป็น "ยังไม่ตัดสิน"'+String.fromCharCode(10)+String.fromCharCode(10)+'บันทึกต่อไหม?')) return;
+    var sv = document.getElementById('aiSv'); if(sv){ sv.disabled = true; sv.textContent = 'กำลังบันทึก...'; }
+    aiCall('aiSaveReq', {decs:decs}).then(function(r){
+      if(r && r.ok){
+        var y = window.pageYOffset; aiDirty = false; aiHasSaved = true; aiCfOn = false;
+        rebuildAi(r.html); updateBar(); window.scrollTo(0, y);
+        aiToast('บันทึกผลตรวจแล้ว (ยอมรับ '+r.acc+' · ไม่ยอมรับ '+r.rej+' · ยังไม่ตัดสิน '+r.und+')');
+      } else { aiToast(aiErr(r && r.error)); updateBar(); }
+    });
+  }
+  function aiCopy(){
+    var ta = document.getElementById('aiP'), done = function(ok){ aiToast(ok ? 'คัดลอก Prompt แล้ว — นำไปวางใน Copilot' : 'คัดลอกอัตโนมัติไม่ได้ กดค้างที่ข้อความแล้วเลือกคัดลอกเอง'); };
+    if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(ta.value).then(function(){ done(true); }, function(){ fb(); }); } else fb();
+    function fb(){ var ok = false; try{ ta.removeAttribute('readonly'); ta.select(); ta.setSelectionRange(0, ta.value.length); ok = document.execCommand('copy'); ta.setAttribute('readonly',''); }catch(e){} done(ok); }
+  }
+  function doRead(){
+    var txt = document.getElementById('aiA').value, msg = document.getElementById('aiMsg'), btn = document.getElementById('aiRd');
+    if(!txt.trim()){ msg.textContent = 'วางคำตอบของ Copilot ก่อน'; return; }
+    btn.disabled = true; msg.textContent = 'กำลังอ่านผล...';
+    aiCall('aiRead', {text:txt, img:aiImgData}).then(function(r){
+      btn.disabled = false;
+      if(r && r.ok){
+        msg.textContent = ''; panel.style.display = 'none';
+        aiDirty = true; aiCfOn = false; rebuildAi(r.html); updateBar(); goAiPage();
+        aiToast(r.warn ? 'สร้างหน้าผลตรวจต่อท้ายแล้ว — มี '+r.warn+' รายการต้องตรวจ เลือก ยอมรับ/ไม่ยอมรับ ได้ในหน้านี้' : 'สร้างหน้าผลตรวจต่อท้ายแล้ว — ตรงทุกรายการ ติ๊กยืนยันแล้วบันทึกได้เลย');
+      } else msg.textContent = aiErr(r && r.error);
+    });
+  }
+  function pickImg(inp){
+    var f = inp.files && inp.files[0], info = document.getElementById('aiImgI'); if(!f) return;
+    var fr = new FileReader();
+    fr.onload = function(){ var im = new Image(); im.onload = function(){
+      var W = Math.min(900, im.width), H = Math.round(im.height * W / im.width), cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+      var cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0,0,W,H); cx.drawImage(im, 0, 0, W, H);
+      aiImgData = cv.toDataURL('image/jpeg', 0.5); info.textContent = 'แนบแล้ว ('+Math.round(aiImgData.length/1024)+' KB หลังย่อ)';
+    }; im.onerror = function(){ info.textContent = 'อ่านภาพไม่ได้'; }; im.src = fr.result; };
+    fr.readAsDataURL(f);
+  }
+  function openPanel(){
+    if(!AI){ alert('ไม่มีสิทธิ์ตรวจเอกสารในขั้นตอนนี้'); return; }
+    if(!panel){
+      panel = document.createElement('div'); panel.id = 'aiPanel'; panel.className = 'no-print';
+      panel.innerHTML = '<div class="aipbox"><div class="aiph"><b>🤖 ตรวจเอกสารแนบด้วย Copilot</b><button id="aiPx">✕ ปิด</button></div>'+
+        '<div class="aips">'+(AI.link ? 'โฟลเดอร์ SharePoint: <a href="'+esc2(AI.link)+'" target="_blank" rel="noopener">เปิด ↗</a>' : '<b style="color:#b45309">เอกสารนี้ไม่มีลิงก์ไฟล์</b>')+' · '+AI.nv+' Vendor'+(AI.admin ? ' · <a href="#" id="aiAdm">⚙ ตั้งค่า Prompt (Admin)</a>' : '')+'</div>'+
+        '<div class="aist">ขั้นที่ 1 · คัดลอก Prompt ไปวางใน Copilot</div><textarea id="aiP" rows="8" readonly></textarea>'+
+        '<div class="aibt"><button id="aiCp" class="pri">📋 คัดลอก Prompt</button></div>'+
+        '<div class="aist">ขั้นที่ 2 · วางคำตอบของ Copilot (คัดลอกทั้งคำตอบมาได้เลย)</div><textarea id="aiA" rows="7" placeholder="วางคำตอบที่นี่ — ระบบจะอ่านเฉพาะบรรทัด RESULT| DOCS| SUMMARY|"></textarea>'+
+        '<div class="aibt"><button id="aiRd" class="pri">อ่านผล · สร้างหน้าต่อท้ายใบสรุป</button><label class="aifile">🖼 แนบภาพ (ไม่บังคับ)<input type="file" id="aiImg" accept="image/*" style="display:none"></label><span id="aiImgI"></span></div>'+
+        '<div id="aiMsg"></div></div>';
+      document.body.appendChild(panel);
+      document.getElementById('aiP').value = AI.prompt || '';
+      document.getElementById('aiPx').onclick = function(){ panel.style.display = 'none'; };
+      document.getElementById('aiCp').onclick = aiCopy;
+      document.getElementById('aiRd').onclick = doRead;
+      document.getElementById('aiImg').onchange = function(){ pickImg(this); };
+      var am = document.getElementById('aiAdm'); if(am) am.onclick = function(e){ e.preventDefault(); try{ window.opener.postMessage({type:'aiAdmin'}, '*'); }catch(x){} };
+    }
+    panel.style.display = 'flex';
+  }
+  window.__aiOpen = openPanel;
+  host.addEventListener('change', function(e){
+    var t = e.target; if(!t || !t.getAttribute || t.getAttribute('data-dec') === null) return;
+    var tr = t; while(tr && tr.tagName !== 'TR') tr = tr.parentNode;
+    if(tr){ setDec(tr, t.value); afterDec(); }
+  });
+  host.addEventListener('input', function(e){
+    var t = e.target; if(!t || !t.getAttribute || t.getAttribute('data-dn') === null) return;
+    var tr = t; while(tr && tr.tagName !== 'TR') tr = tr.parentNode;
+    var p = tr && tr.querySelector('.aiprn.n'); if(p) p.textContent = t.value ? 'ผู้ตรวจ: '+t.value : '';
+  });
+  host.addEventListener('click', function(e){
+    var t = e.target; if(t && t.classList && t.classList.contains('aigo')){ e.preventDefault(); gotoMain(t.getAttribute('data-go')); }
+  });
+  function aiInit(){
+    markMain(); updateBar();
+    if(AI && AI.auto){ if(aiHasSaved) goAiPage(); else openPanel(); }
+  }
   function start(){
     P.marks.forEach(function(l){ if(l.uid===P.me.uid) mine = l; else others.push(l); });
     strokes = mine ? mine.strokes.map(function(s){ var o = {c:s.c, g:s.g||0, p:s.p.slice()}; if(s.v===2) o.v = 2; if(s.w && s.w!==2) o.w = s.w; return o; }) : []; saved = JSON.stringify(strokes);
     build();
     others = others.map(function(l){ return l.keys ? Object.assign({}, l, { strokes: remapStrokes(l.strokes, l.keys) }) : l; });
     if(mine && mine.keys){ strokes = remapStrokes(strokes, mine.keys); saved = JSON.stringify(strokes); }
-    wire(); sz(); render();
+    wire(); sz(); render(); aiInit();
   }
   var fr = (document.fonts && document.fonts.ready) ? document.fonts.ready : Promise.resolve();
   Promise.race([fr, new Promise(function(r){ setTimeout(r, 2500); })]).then(start);
@@ -8953,9 +9523,9 @@ async function deletePaymentAccount(id){
 
 /* ============================= ADMIN · DOCUMENT TABLE (mirror of the "Document" sheet) ============================= */
 // every column of the Document sheet (same order as Code.gs DOCUMENT_HEADERS); reportMarks (pen layers) is left out on purpose
-const ADM_DOC_COLS = ['id','docType','docName','comment','dueDate','linkFile','companyCode','docSAP','status','createdBy','createdDate','modifiedBy','modifiedDate','accountantBy','accountantDate','accountantNote','reviewerBy','reviewerDate','reviewerNote','approverBy','approverDate','approverNote','approver2By','approver2Date','approver2Note','approver3By','approver3Date','approver3Note','paymentBy','paymentDate','timeApprove','vatAmount','whtAmount','baseAmount','netAmount','docPayment','skipApprover','skipFinance','receivedBy','receivedDate','receiveVoucherId','receiveDocSap','trackClerkBy','trackClerkDate','trackAcct1By','trackAcct1Date','trackAcct2By','trackAcct2Date','trackClerkNote','trackAcct1Note','trackAcct2Note','payType','cancelledBy','cancelledDate','cancelNote','docPaymentLink','vendor','vendorName','taxCode','sapLines','sapText','webDocNo','manualBankAccount','manualBankName','historyLog','submittedAt'];
+const ADM_DOC_COLS = ['id','docType','docName','comment','dueDate','linkFile','companyCode','docSAP','status','createdBy','createdDate','modifiedBy','modifiedDate','accountantBy','accountantDate','accountantNote','reviewerBy','reviewerDate','reviewerNote','approverBy','approverDate','approverNote','approver2By','approver2Date','approver2Note','approver3By','approver3Date','approver3Note','paymentBy','paymentDate','timeApprove','vatAmount','whtAmount','baseAmount','netAmount','docPayment','skipApprover','skipFinance','receivedBy','receivedDate','receiveVoucherId','receiveDocSap','trackClerkBy','trackClerkDate','trackAcct1By','trackAcct1Date','trackAcct2By','trackAcct2Date','trackClerkNote','trackAcct1Note','trackAcct2Note','payType','cancelledBy','cancelledDate','cancelNote','docPaymentLink','vendor','vendorName','taxCode','sapLines','sapText','webDocNo','manualBankAccount','manualBankName','historyLog','submittedAt','aiCheck'];
 const ADM_DOC_BASIC = ['id','docType','docName','companyCode','status','vendor','vendorName','docSAP','netAmount','dueDate','docPayment','payType','createdBy','modifiedBy','modifiedDate'];
-const ADM_DOC_LONG = ['comment','linkFile','docPaymentLink','sapLines','sapText','historyLog','accountantNote','reviewerNote','approverNote','approver2Note','approver3Note','cancelNote','trackClerkNote','trackAcct1Note','trackAcct2Note'];
+const ADM_DOC_LONG = ['comment','linkFile','docPaymentLink','sapLines','sapText','historyLog','aiCheck','accountantNote','reviewerNote','approverNote','approver2Note','approver3Note','cancelNote','trackClerkNote','trackAcct1Note','trackAcct2Note'];
 const ADM_PAGE = 50;
 function admEsc_(v){ return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function admDocFiltered_(){
