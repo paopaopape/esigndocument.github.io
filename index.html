@@ -207,6 +207,7 @@ tbody tr:hover{background:rgba(184,144,42,0.05);}
 .comment-cell{max-width:220px;font-size:12px;color:var(--ink-soft);}
 .sap-cell{font-family:'IBM Plex Mono',monospace;font-size:12px;}
 .sap-cell.empty{color:#B9B2A0;}
+.sap-more{color:#1d4ed8;font-size:11px;text-decoration:none;white-space:nowrap;} .sap-more:hover{text-decoration:underline;}
 
 /* ---------- BADGES / STAMPS ---------- */
 .badge{display:inline-block;padding:4px 10px;border-radius:20px;font-size:11.5px;font-weight:600;color:#fff;white-space:nowrap;}
@@ -3128,6 +3129,48 @@ function docSapCompact_(v){
   if(order.length===parts.length) return String(v);
   return order.map(x=>cnt[x]>1 ? x+' ×'+cnt[x] : x).join(', ');
 }
+/* long SAP Doc lists: consecutive numbers collapse into ranges, first 3 groups shown, the rest behind a click (display only — search still reads d.docSAP) */
+function sapQueryNow_(){
+  const ss = [state.approvalSearch && state.approvalSearch.sap, state.dashSearch && state.dashSearch.sap, state.trackingSearch && state.trackingSearch.docSAP, state.paymentSearch && state.paymentSearch.sap];
+  return String(ss.find(x=>x && String(x).trim())||'').trim().toLowerCase();
+}
+function sapRangesOf_(txt){
+  const parts = String(txt||'').split(',').map(x=>x.trim()).filter(Boolean), out = [];
+  let run = null;
+  const flush = () => { if(run){ out.push(run.a===run.b ? run.a : (run.a+'-'+run.b.slice(run.pre))); run = null; } };
+  parts.forEach(p=>{
+    if(/^\d{6,}$/.test(p)){
+      const n = BigInt(p);
+      if(run && run.len===p.length && n===run.last+1n){ run.b = p; run.last = n; run.cnt++; }
+      else { flush(); run = { a:p, b:p, last:n, len:p.length, pre:0, cnt:1 }; }
+      // common prefix length for the short range end (45-62 style): keep it simple → compute on flush
+      if(run.a!==run.b){ let i=0; while(i<run.a.length && run.a[i]===run.b[i]) i++; run.pre = i>=run.a.length-1 ? run.a.length-2 : i; if(run.pre<0) run.pre=0; }
+    } else { flush(); out.push(p); }   // already a range ("6110000029-30"), text, or ×n
+  });
+  flush();
+  return out;
+}
+function docSapView_(d, emptyText){
+  const raw = docSapCompact_(d.docSAP);
+  if(!raw) return emptyText || '-';
+  const e = t => String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const groups = sapRangesOf_(raw), LIM = 3;
+  if(groups.length <= LIM + 1) return e(groups.join(', '));
+  const q = sapQueryNow_(), rawLow = String(d.docSAP||'').toLowerCase();
+  const hit = q && rawLow.includes(q);
+  const head = groups.slice(0, LIM).map(e).join(', '), rest = groups.slice(LIM);
+  const full = e(groups.join(', ')).replace(/'/g,'&#39;');
+  const restHtml = e(rest.join(', '));
+  const hl = h => (q && q.length>=3) ? h.split(e(q)).join('<mark style="background:#fde047;padding:0 1px;">'+e(q)+'</mark>') : h;
+  const id = 'sapx-' + Math.random().toString(36).slice(2,8);
+  return e(head) + ' <a href="#" class="sap-more" title="กดเพื่อดู/ซ่อนเลขทั้งหมด" onclick="event.preventDefault();event.stopPropagation();var x=document.getElementById(\''+id+'\');var o=x.style.display===\'none\';x.style.display=o?\'inline\':\'none\';this.textContent=o?\'ซ่อน ▴\':\'… อีก '+rest.length+' ช่วง ▾\';">'+(hit?'ซ่อน ▴':'… อีก '+rest.length+' ช่วง ▾')+'</a>' +
+    '<span id="'+id+'" style="display:'+(hit?'inline':'none')+';">, '+hl(restHtml)+' <a href="#" class="sap-more" onclick="event.preventDefault();event.stopPropagation();copySapList_(this);" data-full="'+full+'" title="คัดลอกเลขทั้งหมด">📋 คัดลอก</a></span>';
+}
+function copySapList_(el){
+  const txt = String(el.getAttribute('data-full')||'').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&#39;/g,"'");
+  const done = ok => showToast(ok ? 'คัดลอกเลข SAP Doc แล้ว' : 'คัดลอกไม่ได้ กดค้างที่ข้อความเพื่อคัดลอกเอง');
+  if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(txt).then(()=>done(true), ()=>done(false)); } else done(false);
+}
 /* search helpers shared by Dashboard / Approval filter bars */
 function docVendorMatch_(d, q){
   q = String(q||'').trim().toLowerCase(); if(!q) return true;
@@ -3176,7 +3219,7 @@ function dashDocRowHTML(d){
       <td><span class="badge badge-${docTypeInfo(d.docType).color}">${docTypeInfo(d.docType).label}</span></td>
       <td>${d.docName}</td>
       <td>${fmtDate(d.dueDate)}</td>
-      <td class="sap-cell ${d.docSAP?'':'empty'}">${docSapCompact_(d.docSAP) || 'ยังไม่ระบุ'}${(function(){ const lines=parseSapLines(d); return lines.length>1 ? ` <span class="badge badge-blue" style="cursor:pointer;font-size:10px;" title="มีหลาย SAP Doc — กดดูรายละเอียด" onclick="viewSapLines('${d.id}')">📎 ${lines.length} SAP Docs</span>` : ''; })()}</td>
+      <td class="sap-cell ${d.docSAP?'':'empty'}">${docSapView_(d, 'ยังไม่ระบุ')}${(function(){ const lines=parseSapLines(d); return lines.length>1 ? ` <span class="badge badge-blue" style="cursor:pointer;font-size:10px;" title="มีหลาย SAP Doc — กดดูรายละเอียด" onclick="viewSapLines('${d.id}')">📎 ${lines.length} SAP Docs</span>` : ''; })()}</td>
       ${cpl ? `<td class="mono">${d.docPayment ? String(d.docPayment).replace(/</g,'&lt;') : '-'}</td>` : ''}
       <td class="net-cell" style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;">${(function(){ let n = parseFloat(String(d.netAmount||'').replace(/,/g,'')); if(isNaN(n)){ const ls = parseSapLines(d); if(ls.length) n = ls.reduce((t,l)=>t+(parseFloat(l.net)||0),0); } return isNaN(n) ? '<span style="color:var(--ink-soft);">-</span>' : formatMoney(n); })()}</td>
       <td class="link-cell"><a href="${d.linkFile}" target="_blank" rel="noopener">เปิดไฟล์ ↗</a></td>
@@ -5243,7 +5286,7 @@ function accountingApprovalHTML(mode){
           <td class="mono" style="font-weight:700;color:var(--heading);font-size:13.5px;">${displayId(d.id)}</td>
           <td><span class="badge badge-${docTypeInfo(d.docType).color}">${docTypeInfo(d.docType).label}</span>${(d.skipApprover==='TRUE'||d.skipApprover===true)?'<span title="ข้ามขั้นผู้อนุมัติ" style="margin-left:4px;font-size:10px;color:var(--ink-soft);">⤳หัวหน้าแผนก</span>':''}${(d.skipFinance==='TRUE'||d.skipFinance===true)?'<span title="ไม่ส่งการเงิน" style="margin-left:4px;font-size:10px;color:var(--ink-soft);">🚫การเงิน</span>':''}${getSkipReviewerReason(d)?`<span title="ยังไม่ได้ผ่านผู้ตรวจสอบ — ${getSkipReviewerReason(d)}" style="margin-left:4px;font-size:10px;color:var(--stamp-red);font-weight:600;">⚠ ข้ามผู้ตรวจสอบ</span>`:''}</td>
           <td>${d.docName}${d.comment?`<div style="color:var(--ink-soft);font-size:11.5px;margin-top:2px;">${d.comment}</div>`:''}</td>
-          <td class="sap-cell ${d.docSAP?'':'empty'}">${docSapCompact_(d.docSAP) || '-'}${(function(){ const lines=parseSapLines(d); return lines.length>1 ? ` <span class="badge badge-blue" style="cursor:pointer;font-size:10px;" title="มีหลาย SAP Doc — กดดูรายละเอียด" onclick="viewSapLines('${d.id}')">📎 ${lines.length} SAP Docs</span>` : ''; })()}</td>
+          <td class="sap-cell ${d.docSAP?'':'empty'}">${docSapView_(d, '-')}${(function(){ const lines=parseSapLines(d); return lines.length>1 ? ` <span class="badge badge-blue" style="cursor:pointer;font-size:10px;" title="มีหลาย SAP Doc — กดดูรายละเอียด" onclick="viewSapLines('${d.id}')">📎 ${lines.length} SAP Docs</span>` : ''; })()}</td>
           <td class="link-cell"><a href="${d.linkFile}" target="_blank" rel="noopener">เปิดไฟล์ ↗</a></td>
           <td>${fmtDate(d.dueDate)}</td>
           <td>${d.createdBy}</td>
@@ -7929,7 +7972,7 @@ function paymentHTML(){
           <td class="mono">${displayId(d.id)}</td>
           <td><span class="badge badge-${docTypeInfo(d.docType).color}">${docTypeInfo(d.docType).label}</span></td>
           <td>${d.docName}</td>
-          <td class="sap-cell ${d.docSAP?'':'empty'}">${docSapCompact_(d.docSAP) || '-'}${lines.length>1 ? ` <span class="badge badge-blue" style="font-size:10px;">📎 ${lines.length}</span>` : ''}</td>
+          <td class="sap-cell ${d.docSAP?'':'empty'}">${docSapView_(d, '-')}${lines.length>1 ? ` <span class="badge badge-blue" style="font-size:10px;">📎 ${lines.length}</span>` : ''}</td>
           <td>${d.webDocNo||'-'}</td>
           <td class="link-cell"><a href="${d.linkFile}" target="_blank" rel="noopener">เปิดไฟล์ ↗</a></td>
           <td>${d.approverBy||'-'}</td>
@@ -8183,7 +8226,7 @@ function voucherReportHTML(){
       const canEditThis = canEditVoucherReport();
       const sapCell = (editing && lines.length<=1)
         ? `<input type="text" id="ved-sap-${d.id}" value="${d.docSAP||''}" style="width:100px;" class="sap-input">`
-        : `${docSapCompact_(d.docSAP) || '-'}${lines.length>1 ? ` <span class="badge badge-blue" style="font-size:10px;">📎 ${lines.length}</span>` : ''}`;
+        : `${docSapView_(d, '-')}${lines.length>1 ? ` <span class="badge badge-blue" style="font-size:10px;">📎 ${lines.length}</span>` : ''}`;
       const amtCell = (field, val) => (editing && lines.length<=1)
         ? `<input type="text" inputmode="decimal" id="ved-${field}-${d.id}" value="${formatMoney(val)}" style="width:95px;text-align:right;" class="sap-input" onfocus="this.value=unformatMoney(this.value)">`
         : moneyText(val);
