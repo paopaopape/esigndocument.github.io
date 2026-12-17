@@ -207,7 +207,7 @@ tbody tr:hover{background:rgba(184,144,42,0.05);}
 .comment-cell{max-width:220px;font-size:12px;color:var(--ink-soft);}
 .sap-cell{font-family:'IBM Plex Mono',monospace;font-size:12px;}
 .sap-cell.empty{color:#B9B2A0;}
-.sap-more{color:#1d4ed8;font-size:11px;text-decoration:none;white-space:nowrap;} .sap-more:hover{text-decoration:underline;}
+.sap-cell div{white-space:normal;word-break:break-word;} .sap-more{color:#1d4ed8;font-size:11px;text-decoration:none;white-space:nowrap;} .sap-more:hover{text-decoration:underline;}
 
 /* ---------- BADGES / STAMPS ---------- */
 .badge{display:inline-block;padding:4px 10px;border-radius:20px;font-size:11.5px;font-weight:600;color:#fff;white-space:nowrap;}
@@ -3153,21 +3153,29 @@ function sapRangesOf_(txt){
 function docSapView_(d, emptyText){
   const raw = docSapCompact_(d.docSAP);
   if(!raw) return emptyText || '-';
-  const e = t => String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-  const groups = sapRangesOf_(raw), LIM = 3;
-  if(groups.length <= LIM + 1) return e(groups.join(', '));
-  const q = sapQueryNow_(), rawLow = String(d.docSAP||'').toLowerCase();
-  const hit = q && rawLow.includes(q);
-  const head = groups.slice(0, LIM).map(e).join(', '), rest = groups.slice(LIM);
-  const full = e(groups.join(', ')).replace(/'/g,'&#39;');
-  const restHtml = e(rest.join(', '));
+  const e = t => String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  const groups = sapRangesOf_(raw), text = groups.join(', ');
+  if(groups.length <= 2 || text.length <= 40) return e(text);   // short list: one line as is
+  const q = sapQueryNow_(), hit = !!(q && String(d.docSAP||'').toLowerCase().includes(q));
   const hl = h => (q && q.length>=3) ? h.split(e(q)).join('<mark style="background:#fde047;padding:0 1px;">'+e(q)+'</mark>') : h;
-  const id = 'sapx-' + Math.random().toString(36).slice(2,8);
-  return e(head) + ' <a href="#" class="sap-more" title="กดเพื่อดู/ซ่อนเลขทั้งหมด" onclick="event.preventDefault();event.stopPropagation();var x=document.getElementById(\''+id+'\');var o=x.style.display===\'none\';x.style.display=o?\'inline\':\'none\';this.textContent=o?\'ซ่อน ▴\':\'… อีก '+rest.length+' ช่วง ▾\';">'+(hit?'ซ่อน ▴':'… อีก '+rest.length+' ช่วง ▾')+'</a>' +
-    '<span id="'+id+'" style="display:'+(hit?'inline':'none')+';">, '+hl(restHtml)+' <a href="#" class="sap-more" onclick="event.preventDefault();event.stopPropagation();copySapList_(this);" data-full="'+full+'" title="คัดลอกเลขทั้งหมด">📋 คัดลอก</a></span>';
+  const LIM = 3, shown = groups.slice(0, LIM), rest = groups.slice(LIM);
+  const lines = shown.map(g=>'<div>'+hl(e(g))+'</div>').join('');
+  if(!rest.length) return lines;
+  return lines +
+    '<div class="sap-rest" style="display:'+(hit?'block':'none')+';">'+hl(e(rest.join(', ')))+'</div>'+
+    '<a href="#" class="sap-more" data-n="'+rest.length+'" onclick="toggleSapRest_(this,event)">'+(hit?'ซ่อน ▴':'… อีก '+rest.length+' ช่วง ▾')+'</a> '+
+    '<a href="#" class="sap-more" data-full="'+e(text)+'" onclick="copySapList_(this,event)">📋 คัดลอก</a>';
 }
-function copySapList_(el){
-  const txt = String(el.getAttribute('data-full')||'').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&#39;/g,"'");
+function toggleSapRest_(a, ev){
+  if(ev){ ev.preventDefault(); ev.stopPropagation(); }
+  const box = a.previousElementSibling; if(!box) return;
+  const open = box.style.display === 'none';
+  box.style.display = open ? 'block' : 'none';
+  a.textContent = open ? 'ซ่อน ▴' : '… อีก '+a.getAttribute('data-n')+' ช่วง ▾';
+}
+function copySapList_(el, ev){
+  if(ev){ ev.preventDefault(); ev.stopPropagation(); }
+  const txt = el.getAttribute('data-full') || '';
   const done = ok => showToast(ok ? 'คัดลอกเลข SAP Doc แล้ว' : 'คัดลอกไม่ได้ กดค้างที่ข้อความเพื่อคัดลอกเอง');
   if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(txt).then(()=>done(true), ()=>done(false)); } else done(false);
 }
