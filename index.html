@@ -5727,6 +5727,22 @@ const AI_TPL_DEFAULT_ = [
 '12. ใช้เฉพาะ "ตารางใบสรุปการอนุมัติ" ท้ายข้อความนี้เป็นข้อมูลอ้างอิงทั้งหมด ตารางนี้ครบทุก Vendor ของเอกสารแล้ว',
 '   ห้ามอ่านหรือเดาเพิ่มจากหน้าเว็บ ภาพหน้าจอ หรือใบสรุปที่เปิดอยู่ใน Copilot',
 '',
+'หลักเกณฑ์แยกตามประเภทค่าใช้จ่าย (ถ้ารายการตรงประเภทนี้ ให้ใช้หลักเกณฑ์นี้แทนข้อ 5 และ 11 ในส่วนที่ขัดกัน)',
+'ก. ค่าโทรศัพท์พนักงาน',
+'   - จ่ายตามจริงแต่ไม่เกินวงเงินสิทธิที่อนุมัติ ยอดจ่าย = MIN(ยอดใบเสร็จที่ชำระจริง, วงเงินสิทธิ) ยอดในใบเสร็จจึงอาจมากกว่ายอดในตาราง ซึ่งไม่ถือว่าผิด',
+'   - ตรวจใบเสร็จ หลักฐานชำระเงิน และ Memo อนุมัติสิทธิ',
+'   - VAT ในใบเสร็จไม่จำเป็นต้องตรงกับ VAT ในตาราง ถ้าเป็นการเบิกคืนพนักงานโดยไม่ขอเครดิตภาษีซื้อ',
+'   - ให้ OK เมื่อ ยอดในตารางไม่เกินใบเสร็จและไม่เกินสิทธิ และพบหลักฐานครบ',
+'ข. ค่าใช้จ่ายสำรองจ่ายแทนบริษัท',
+'   - ใช้หลักเกณฑ์ตรวจจ่ายตามปกติ (ยอดเอกสารเทียบยอดก่อนหัก VAT WHT ตามลักษณะรายการ) ไม่ใช้สูตร MIN ของสวัสดิการโทรศัพท์',
+'   - ตรวจใบเสร็จหรือหลักฐานค่าใช้จ่ายจริง วัตถุประสงค์และความเกี่ยวข้องกับงานบริษัท การอนุมัติตามอำนาจ',
+'   - ไม่มี Memo สวัสดิการ ไม่ใช่เหตุให้ CHECK โดยอัตโนมัติ',
+'ค. ค่าเบี้ยเลี้ยงเดินทาง',
+'   - คำนวณจาก จำนวนวันหรือช่วงเวลาที่มีสิทธิ x อัตราเบี้ยเลี้ยงที่อนุมัติ ตรวจคำสั่งเดินทาง วันเดินทางจริง และระเบียบเบี้ยเลี้ยง',
+'   - ไม่จำเป็นต้องมีใบเสร็จค่าอาหาร ถ้าเป็นเบี้ยเลี้ยงเหมาจ่ายตามระเบียบ',
+'ง. ถ้าเอกสารมีหลายประเภทปนกัน ให้แยกตรวจแต่ละส่วนตามหลักเกณฑ์ของประเภทนั้น แล้วสรุปในหมายเหตุ',
+'จ. ถ้ารายการไม่ตรงประเภทใดข้างต้น ให้ใช้หลักเกณฑ์ปกติ',
+'',
 'รูปแบบคำตอบ มี 2 ส่วนต่อกัน',
 '',
 'ส่วนที่ 1 สำหรับคนอ่าน',
@@ -5737,10 +5753,11 @@ const AI_TPL_DEFAULT_ = [
 '- ตามด้วยหัวข้อ "ประเด็นที่พบและควรตรวจเพิ่ม" ไม่เกิน 5 ข้อ สั้นๆ',
 '',
 'ส่วนที่ 2 สำหรับระบบอ่าน',
-'- ท้ายคำตอบ ใส่ code block เดียว ภายในมี 3 ชนิดบรรทัด ชนิดละ 1 บรรทัดต่อ Vendor (RESULT ต้องมี 1 บรรทัดต่อ Vendor ในตารางพอดี แม้จะใช้หลายไฟล์)',
+'- ท้ายคำตอบ ใส่ code block เดียว ภายในมี 4 ชนิดบรรทัด ชนิดละ 1 บรรทัดต่อ Vendor (RESULT ต้องมี 1 บรรทัดต่อ Vendor ในตารางพอดี แม้จะใช้หลายไฟล์)',
 '  RESULT|รหัสVendor|สถานะ|ชื่อ|บัญชี|ยอดในไฟล์|ยอดก่อนหักในใบสรุป|หมายเหตุผลตรวจ',
 '  DOCS|รหัสVendor|เอกสารที่พบ(คั่นด้วย /)|VATในไฟล์|WHTในไฟล์|ภาษี|หมายเหตุเอกสาร',
 '  MATCH|รหัสVendor|ชื่อไฟล์ที่ใช้ตรวจ(คั่นด้วย /)|จับคู่ด้วย(คั่นด้วย / เช่น ชื่อ/บัญชี/ยอด/เลขภาษี/รหัส)|ความมั่นใจ(สูง/กลาง/ต่ำ)',
+'  RULE|รหัสVendor|ประเภทหลักเกณฑ์ที่ใช้(ปกติ/ค่าโทรศัพท์/สำรองจ่าย/เบี้ยเลี้ยง)',
 '  - สถานะ ใช้ได้เฉพาะ: OK, CHECK, UNREADABLE, MISSING_FILE, EXTRA_FILE',
 '  - ชื่อ บัญชี และ ภาษี ใช้ได้เฉพาะ: ตรง, ไม่ตรง, ไม่พบ',
 '  - VATในไฟล์ และ WHTในไฟล์ ใส่ตัวเลข ถ้าเอกสารระบุว่าไม่มีให้ใส่ 0.00 ถ้าหาไม่พบให้ใส่ "ไม่พบ"',
@@ -5750,7 +5767,8 @@ const AI_TPL_DEFAULT_ = [
 '  - ถ้าสถานะ CHECK ให้ระบุข้อผิดพลาดที่พบจริงเป็นข้อแรก',
 '  - ห้ามใส่ตัวอักษร | ในหมายเหตุ',
 '  - Vendor ที่สถานะ MISSING_FILE ไม่ต้องมีบรรทัด DOCS และ MATCH',
-'  - ไฟล์ที่เป็น EXTRA_FILE ให้ใส่ชื่อไฟล์ในช่องรหัสVendor ของ RESULT และไม่ต้องมี DOCS และ MATCH',
+'  - ไฟล์ที่เป็น EXTRA_FILE ให้ใส่ชื่อไฟล์ในช่องรหัสVendor ของ RESULT และไม่ต้องมี DOCS MATCH และ RULE',
+'  - ช่อง ยอดก่อนหักในใบสรุป ของ RESULT ให้คัดลอกจากตารางตรงๆ ห้ามใช้ยอดจากเอกสาร',
 '- บรรทัดสุดท้ายใน code block',
 '  SUMMARY|ทั้งหมด=n|OK=n|CHECK=n|อื่นๆ=n',
 '- ห้ามใส่ข้อความอื่นใน code block',
@@ -5767,14 +5785,14 @@ function aiVendorRows_(d){
   const num = v => parseFloat(v)||0, r2 = n => Math.round(n*100)/100;
   const ls = parseSapLines(d);
   const rows = ls.length>1 ? ls.map(l=>{ const vr = findVendor_(d.companyCode, l.vendor, l.vendorName);
-      return { vendor:l.vendor||'', vname:l.vendorName||'', acct:(vr&&vr.bankAccount)||l.bankAccount||'', bank:(vr&&vr.bankName)||l.bankName||'', base:num(l.base), vat:num(l.vat), wht:num(l.wht), net:num(l.net) }; })
-    : [{ vendor:d.vendor||'', vname:d.vendorName||'', acct:vendorBankAccountFor(d)||'', bank:vendorBankNameFor(d)||'', base:num(d.baseAmount), vat:num(d.vatAmount), wht:num(d.whtAmount), net:num(d.netAmount) }];
+      return { vendor:l.vendor||'', vname:l.vendorName||'', acct:(vr&&vr.bankAccount)||l.bankAccount||'', bank:(vr&&vr.bankName)||l.bankName||'', base:num(l.base), vat:num(l.vat), wht:num(l.wht), net:num(l.net), text:String(l.text||'') }; })
+    : [{ vendor:d.vendor||'', vname:d.vendorName||'', acct:vendorBankAccountFor(d)||'', bank:vendorBankNameFor(d)||'', base:num(d.baseAmount), vat:num(d.vatAmount), wht:num(d.whtAmount), net:num(d.netAmount), text:'' }];
   const order = [], groups = {};
   rows.forEach(r=>{ const k = vendorGroupKey_({vendor:r.vendor, vname:r.vname}); if(!groups[k]){ groups[k]=[]; order.push(k); } groups[k].push(r); });
   return order.map(k=>{ const g = groups[k], pos = g.filter(r=>r.base+r.vat>0);
     const base = pos.reduce((t,r)=>t+r.base,0), vat = pos.reduce((t,r)=>t+r.vat,0), wht = g.reduce((t,r)=>t+r.wht,0), net = g.reduce((t,r)=>t+r.net,0);
     const gross = base+vat;
-    return { code:g[0].vendor||'-', vname:g[0].vname, acct:g[0].acct, bank:g[0].bank, base:r2(base), vat:r2(vat), gross:r2(gross), wht:r2(wht), oth:r2(gross-wht-net), net:r2(net), n:g.length, nPos:pos.length, nDed:g.length-pos.length }; });
+    return { code:g[0].vendor||'-', vname:g[0].vname, acct:g[0].acct, bank:g[0].bank, base:r2(base), vat:r2(vat), gross:r2(gross), wht:r2(wht), oth:r2(gross-wht-net), net:r2(net), n:g.length, nPos:pos.length, nDed:g.length-pos.length, txt:g.map(r=>r.text).filter(Boolean).join(' ').slice(0,400) }; });
 }
 function aiTableText_(vrows){
   const head = 'รหัส|ชื่อ|ธนาคารและเลขบัญชี|Base(ก่อน VAT)|VAT|ยอดก่อนหัก(Base+VAT)|WHT|ยอดหักอื่น|ยอดสุทธิ|รายการบวก|รายการหัก';
@@ -5787,14 +5805,15 @@ function aiBuildPrompt_(d, vrows, tpl){
 function aiParse_(text){
   const t = String(text||'');
   const num = s => { const x = parseFloat(String(s==null?'':s).replace(/[^0-9.\-]/g,'')); return isNaN(x) ? null : x; };
-  const re = /(RESULT|SUMMARY|DOCS|MATCH)\|/g, hits = []; let m;
+  const re = /(RESULT|SUMMARY|DOCS|MATCH|RULE)\|/g, hits = []; let m;
   while((m = re.exec(t))) hits.push({ k:m[1], at:m.index, from:m.index+m[0].length });
-  const results = [], docs = {}, match = {}; let summary = '';
+  const results = [], docs = {}, match = {}, rule = {}; let summary = '';
   hits.forEach((h,i)=>{
     let seg = t.slice(h.from, i+1<hits.length ? hits[i+1].at : t.length);
     seg = seg.split(/\r?\n|```/)[0].trim();
     if(h.k==='SUMMARY'){ summary = seg; return; }
     if(h.k==='DOCS'){ const g = seg.split('|'); if(g.length>=2){ (docs[String(g[0]).trim()] = docs[String(g[0]).trim()]||[]).push({ types:String(g[1]||'').trim(), vat:num(g[2]), wht:num(g[3]), tax:String(g[4]||'').trim(), note:g.slice(5).join('|').trim() }); } return; }
+    if(h.k==='RULE'){ const g = seg.split('|'); if(g.length>=2) rule[String(g[0]).trim()] = String(g[1]||'').trim(); return; }
     if(h.k==='MATCH'){ const g = seg.split('|'); if(g.length>=2){ (match[String(g[0]).trim()] = match[String(g[0]).trim()]||[]).push({ files:String(g[1]||'').trim(), basis:String(g[2]||'').trim(), conf:String(g[3]||'').trim() }); } return; }
     const f = seg.split('|');
     if(f.length < 5) return;
@@ -5802,7 +5821,19 @@ function aiParse_(text){
   });
   let note = hits.length ? t.slice(0, hits[0].at) : t;
   note = note.replace(/```[a-zA-Z]*\s*$/,'').trim();
-  return { results, docs, match, summary, note, noAccess: /NO_FILES_ACCESS/.test(t) };
+  return { results, docs, match, rule, summary, note, noAccess: /NO_FILES_ACCESS/.test(t) };
+}
+/* expense categories with their own check rule (reimbursements) — the amount in the receipt need not equal the amount paid.
+   rule comes from Copilot's RULE| line if present, otherwise from the approval lines' own text */
+const AI_RULES_ = [
+  { k:'phone', label:'ค่าโทรศัพท์ (จ่ายตามจริงไม่เกินสิทธิ)', re:/โทรศัพท์|ค่าโทร|มือถือ|phone/i, ans:/โทรศัพท์|phone/i },
+  { k:'allow', label:'เบี้ยเลี้ยงเดินทาง (เหมาจ่ายตามระเบียบ)', re:/เบี้ยเลี้ยง|ค่าอาหารเดินทาง|ค่าอาหาร.*เดินทาง/, ans:/เบี้ยเลี้ยง/ }
+];
+function aiRuleOf_(v, tagged, note){
+  const t = String(tagged||'');
+  if(t){ const hit = AI_RULES_.find(x=>x.ans.test(t)); return hit || null; }   // Copilot said ปกติ/สำรองจ่าย → normal rules
+  const own = AI_RULES_.find(x=>x.re.test(v.txt||'')) || AI_RULES_.find(x=>x.re.test(String(note||'').slice(0,40)));
+  return own || null;
 }
 /* final verdict per vendor: Copilot's status AND the system's own comparison of the file amount with the gross amount */
 function aiEval_(parsed, vrows){
@@ -5812,11 +5843,16 @@ function aiEval_(parsed, vrows){
     const r = (pool[v.code]||[]).shift();
     if(!r) return { code:v.code, name:v.vname, sys:v.gross, file:null, s:'NOANSWER', why:'ไม่มีบรรทัดของ Vendor นี้ในคำตอบ' };
     let s = 'OK', why = '';
+    const rl = aiRuleOf_(v, parsed.rule && parsed.rule[v.code], r.note);
     if(r.status==='MISSING_FILE'){ s = 'MISSING'; why = r.note; }
     else if(r.status==='UNREADABLE'){ s = 'UNREAD'; why = r.note; }
     else {
       const bad = [];
-      if(r.file==null) bad.push('ไม่พบยอดในไฟล์');
+      if(rl){   // reimbursement rules: the receipt amount may differ from the amount paid
+        if(rl.k==='phone' && r.file!=null && r.file + 0.005 < v.gross) bad.push('ยอดจ่าย '+aiMoney_(v.gross)+' มากกว่ายอดใบเสร็จ '+aiMoney_(r.file));
+        if(r.sumAmt!=null && Math.abs(r.sumAmt - v.gross) >= 0.005) bad.push('Copilot อ่านยอดในใบสรุปเป็น '+aiMoney_(r.sumAmt)+' ต่างจากระบบ '+aiMoney_(v.gross));
+      }
+      else if(r.file==null) bad.push('ไม่พบยอดในไฟล์');
       else if(Math.abs(r.file - v.gross) >= 0.005) bad.push('ยอดในไฟล์ '+aiMoney_(r.file)+' ต่างจากยอดก่อนหัก '+aiMoney_(v.gross));
       if(r.nameRes==='ไม่ตรง') bad.push('ชื่อไม่ตรง');
       if(r.acctRes==='ไม่ตรง') bad.push('บัญชีไม่ตรง');
@@ -5827,7 +5863,7 @@ function aiEval_(parsed, vrows){
     const dl = (parsed.docs && parsed.docs[v.code]) || null, dd = dl && dl.shift();
     if(dd){
       dtypes = dd.types;
-      if(s==='OK' || s==='WARN'){
+      if((s==='OK' || s==='WARN') && !rl){
         const bad2 = [];
         if(!/ใบวางบิล|ใบแจ้งหนี้|ใบเสร็จ|ใบรับเงิน|ใบสำคัญรับเงิน|ใบกำกับภาษี|ใบเสนอราคา|ใบสั่งซื้อ|ใบสั่งจ้าง|invoice|receipt|quotation|bill|purchase order/i.test(dd.types)) bad2.push('ไม่พบเอกสารหลัก (ใบวางบิล/ใบแจ้งหนี้/ใบเสร็จ/ใบรับเงิน/ใบสำคัญรับเงิน/ใบกำกับภาษี/ใบเสนอราคา อย่างใดอย่างหนึ่ง)');
         if(dd.vat!=null && Math.abs(dd.vat - v.vat) >= 0.05) bad2.push('VAT ในไฟล์ '+aiMoney_(dd.vat)+' ต่างจากตาราง '+aiMoney_(v.vat));
@@ -5840,6 +5876,7 @@ function aiEval_(parsed, vrows){
     if(s==='OK' || s==='WARN'){
       const det = [r.note, dd && dd.note].filter((x,i,a)=>x && a.indexOf(x)===i).join(' · ');
       if(det) why = (why ? why+' · ' : '') + det;
+      if(rl) why = 'เกณฑ์: '+rl.label+(why ? ' · '+why : '');
     }
     const ml = (parsed.match && parsed.match[v.code]) || null, mm = ml && ml.shift();
     if(mm && mm.conf==='ต่ำ' && (s==='OK' || s==='WARN')){ why = (why ? why+', ' : '') + 'จับคู่ไฟล์กับ Vendor นี้ไม่แน่ใจ (ความมั่นใจต่ำ)'; s = 'WARN'; }
