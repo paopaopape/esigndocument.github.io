@@ -5492,7 +5492,7 @@ function openApprovalReport(id, draft, opts){
   const money = n => n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
   let history = [];
   try{ history = d.historyLog ? JSON.parse(d.historyLog) : []; }catch(e){ history = []; }
-  const actionLabel = { approve:'✓ อนุมัติ/ส่งต่อ', reject:'↺ ตีกลับแก้ไข', resubmit:'↻ แก้ไขแล้วส่งต่อใหม่', recall:'↩ ถอนกลับมาแก้ไข', reject_to_submitter:'↺ ส่งกลับผู้วางบิล', skip_reviewer:'⏭ ข้ามขั้นตอน (ไม่พร้อม)', receive:'💰 ยืนยันรับเงิน', close_no_payment:'⏹ จบ Flow (ไม่ต้องจ่าย)', ai_check:'🤖 ตรวจเอกสารแนบ (Copilot)' };
+  const actionLabel = { approve:'✓ อนุมัติ/ส่งต่อ', reject:'↺ ตีกลับแก้ไข', resubmit:'↻ แก้ไขแล้วส่งต่อใหม่', recall:'↩ ถอนกลับมาแก้ไข', reject_to_submitter:'↺ ส่งกลับผู้วางบิล', skip_reviewer:'⏭ ข้ามขั้นตอน (ไม่พร้อม)', receive:'💰 ยืนยันรับเงิน', close_no_payment:'⏹ จบ Flow (ไม่ต้องจ่าย)', ai_check:'🤖 ตรวจเอกสารแนบ (Copilot)', ai_check_del:'🗑 ลบผลตรวจ Copilot' };
   const mappedSlots_ = approver2Slots(d);
   const slotName_ = n => { const m = state.members.find(x=>x.id===(mappedSlots_.find(z=>z.slot===n)||{}).id); return m ? fullName(m) : ''; };
   // signature block that also works when the person hasn't signed yet: blank line + the mapped name in grey
@@ -5571,6 +5571,7 @@ function openApprovalReport(id, draft, opts){
       #aiBar .aib2{margin:6px 0;} #aiBar .aib3{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;}
       #aiBar button,#aiPanel button{border:1px solid #bbb;background:#fff;border-radius:8px;padding:5px 11px;cursor:pointer;font-size:13px;} #aiBar button.pri,#aiPanel button.pri{background:#1e3a5f;color:#fff;border-color:#1e3a5f;}
       #aiBar button:disabled,#aiPanel button:disabled{opacity:.5;cursor:default;}
+      #aiBar button.dng{color:#b91c1c;border-color:#e0a4a4;}
       .aichip{margin:0 4px 4px 0 !important;font-weight:700;} .aichip.cw{background:#fff4e0 !important;border-color:#f59e0b !important;color:#92400e;} .aichip.ca{background:#e7f8ec !important;border-color:#16a34a !important;color:#166534;} .aichip.cr{background:#fde8e8 !important;border-color:#dc2626 !important;color:#991b1b;}
       #aiPanel{position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:80;display:none;align-items:flex-start;justify-content:center;overflow:auto;padding:20px 10px;}
       .aipbox{background:#fff;border-radius:12px;width:min(860px,100%);padding:16px 18px;text-align:left;font-size:13px;box-shadow:0 10px 40px rgba(0,0,0,.4);}
@@ -5685,55 +5686,70 @@ function openApprovalReport(id, draft, opts){
          shows ✅/⚠ per vendor → user confirms → stored in Documents.aiCheck (JSON) → printed as the last page of the approval summary */
 const AI_TPL_DEFAULT_ = [
 'คุณคือผู้ช่วยตรวจเอกสารบัญชี',
-'ให้เปิดไฟล์ PDF จากโฟลเดอร์ SharePoint นี้ (ชื่อไฟล์คือรหัส Vendor):',
+'ให้เปิดอ่านไฟล์ทั้งหมดในโฟลเดอร์ SharePoint นี้ (รวมโฟลเดอร์ย่อยถ้ามี):',
 '{{LINK}}',
+'ชื่อไฟล์อาจไม่ได้ตั้งตามรหัสหรือชื่อ Vendor ไฟล์หนึ่งอาจมีเอกสารของหลาย Vendor และ Vendor หนึ่งอาจมีหลายไฟล์ ให้อ่านเนื้อหาในไฟล์แล้วจับคู่เองว่าเอกสารไหนเป็นของ Vendor ใดในตาราง',
 'แล้วเทียบกับ "ตารางใบสรุปการอนุมัติ" ที่ให้ไว้ท้ายข้อความนี้',
-'แต่ละไฟล์ PDF อาจรวมเอกสารหลายชนิด เช่น ใบวางบิล ใบแจ้งหนี้ ใบเสร็จรับเงิน ใบสำคัญรับเงิน ใบเสนอราคา ใบชั่ง สำเนาบัตรประชาชน หน้าสมุดบัญชี',
+'เอกสารในโฟลเดอร์อาจมีหลายชนิด เช่น ใบวางบิล ใบแจ้งหนี้ ใบเสร็จรับเงิน ใบสำคัญรับเงิน ใบเสนอราคา ใบสั่งซื้อ ใบชั่ง สำเนาบัตรประชาชน หน้าสมุดบัญชี',
 '',
 'กติกา',
-'1. ตรวจทีละไฟล์ตามรหัส Vendor ในตาราง',
-'2. ระบุเอกสารที่พบในแต่ละไฟล์ ถ้าไม่พบเอกสารแสดงยอดเงินเลย (ใบวางบิล / ใบแจ้งหนี้ / ใบเสร็จ / ใบสำคัญรับเงิน / ใบเสนอราคา อย่างน้อย 1 ชนิด) ให้ใช้สถานะ CHECK',
-'3. เทียบกับตาราง 5 เรื่อง',
+'1. เปิดอ่านทุกไฟล์ในโฟลเดอร์ก่อน แล้วจึงจับคู่เอกสารกับ Vendor ในตาราง ห้ามตัดสินจากชื่อไฟล์อย่างเดียว',
+'2. วิธีจับคู่ ใช้หลักฐานจากเนื้อหาในเอกสาร',
+'   - ชื่อผู้รับเงิน / ผู้ขาย / เลขประจำตัวผู้เสียภาษี ตรงกับชื่อในตาราง (ยอมให้สะกดต่างเล็กน้อย แต่ให้แจ้งว่าต่าง)',
+'   - เลขบัญชีธนาคารในเอกสาร ตรงกับเลขบัญชีในตาราง',
+'   - ยอดรวม ยอดก่อนหัก VAT WHT ในเอกสาร ตรงกับตัวเลขของ Vendor นั้นในตาราง',
+'   - รหัส Vendor เลข PO หรือเลขเอกสารอ้างอิงที่ปรากฏในไฟล์หรือชื่อไฟล์ (ใช้ประกอบเท่านั้น)',
+'   ให้ความมั่นใจในการจับคู่เป็น สูง เมื่อมีหลักฐานตรงกันอย่างน้อย 2 อย่าง กลาง เมื่อมี 1 อย่างที่ชัดเจน ต่ำ เมื่อคลุมเครือ',
+'   ห้ามฝืนจับคู่ ถ้าเอกสารหนึ่งเข้าได้กับหลาย Vendor ให้ใช้ความมั่นใจ ต่ำ และบอกในหมายเหตุ',
+'3. ถ้าไฟล์เดียวมีเอกสารของหลาย Vendor ให้แยกตรวจของแต่ละ Vendor ถ้า Vendor เดียวมีหลายไฟล์ ให้รวมยอดของเอกสารที่เกี่ยวข้อง (เอกสารชุดเดียวกัน เช่น ใบแจ้งหนี้และใบเสร็จของรายการเดียวกัน ไม่ต้องนับซ้ำ)',
+'4. ระบุเอกสารที่พบของแต่ละ Vendor ถ้าไม่พบเอกสารแสดงยอดเงินเลย (ใบวางบิล / ใบแจ้งหนี้ / ใบเสร็จ / ใบรับเงิน / ใบสำคัญรับเงิน / ใบกำกับภาษี / ใบเสนอราคา / ใบสั่งซื้อ อย่างน้อย 1 ชนิด ไม่จำเป็นต้องมีครบทุกชนิด) ให้ใช้สถานะ CHECK',
+'5. เทียบกับตาราง 5 เรื่อง',
 '   - ชื่อผู้รับเงิน',
 '   - ยอดเงินในเอกสารแสดงยอด เทียบกับ "ยอดก่อนหัก" (Base + VAT) ไม่ใช่ยอดสุทธิ',
 '   - VAT ในเอกสาร เทียบกับ VAT ในตาราง',
 '   - WHT (หัก ณ ที่จ่าย) ในเอกสาร เทียบกับ WHT ในตาราง',
-'   - เลขบัญชีและธนาคาร ถ้าไม่พบใน PDF ให้ตอบ "ไม่พบ" และไม่ถือเป็นข้อผิดพลาด',
-'4. เงื่อนไขภาษีของระบบ ใช้ตรวจว่าตัวเลขในเอกสารสมเหตุสมผล',
+'   - เลขบัญชีและธนาคาร ถ้าไม่พบในเอกสาร ให้ตอบ "ไม่พบ" และไม่ถือเป็นข้อผิดพลาด',
+'6. เงื่อนไขภาษีของระบบ ใช้ตรวจว่าตัวเลขในเอกสารสมเหตุสมผล',
 '   - Tax Code V7 และ D7 = VAT 7%: Base = ยอดรวม VAT x 100/107 และ VAT = ยอดรวม VAT - Base',
 '   - Tax Code VX = ไม่มี VAT (VAT ต้องเป็น 0)',
 '   - WHT มีอัตรามาตรฐาน 1%, 3%, 5% คิดจาก Base (ก่อน VAT)',
 '   - ยอดสุทธิ = Base + VAT - WHT',
 '   - "ยอดหักอื่น" (เช่น หักค่าน้ำมัน) เป็นรายการหักของบริษัท ให้เทียบเฉพาะยอดก่อนหักกับเอกสาร',
 '   ถ้าตัวเลขในเอกสารขัดกับเงื่อนไขนี้ ให้ใช้ CHECK และอธิบายสั้นๆ',
-'5. ห้ามเดา ถ้าอ่านไม่ชัดให้ตอบ UNREADABLE ถ้าไม่พบข้อมูลในไฟล์ให้ระบุ "ไม่พบ"',
-'6. Vendor ในตารางที่ไม่มีไฟล์ ให้ตอบ MISSING_FILE',
-'7. ไฟล์ในโฟลเดอร์ที่ไม่มี Vendor ในตาราง ให้ตอบ EXTRA_FILE',
-'8. ถ้าเปิดไฟล์ใดๆ ไม่ได้เลย ให้ตอบบรรทัดเดียวว่า NO_FILES_ACCESS',
-'9. สถานะ OK ใช้เมื่อ ชื่อตรง ยอดก่อนหักตรง VAT และ WHT ตรง และพบเอกสารแสดงยอดเงิน เท่านั้น',
+'7. ห้ามเดา ถ้าอ่านไม่ชัดให้ตอบ UNREADABLE ถ้าไม่พบข้อมูลในไฟล์ให้ระบุ "ไม่พบ"',
+'8. Vendor ในตารางที่ไม่พบเอกสารของเขาเลยในทุกไฟล์ ให้ตอบ MISSING_FILE',
+'9. ไฟล์หรือเอกสารในโฟลเดอร์ที่จับคู่กับ Vendor ใดในตารางไม่ได้ ให้ตอบ EXTRA_FILE โดยใช้ชื่อไฟล์แทนรหัส Vendor',
+'10. ถ้าเปิดไฟล์ใดๆ ไม่ได้เลย ให้ตอบบรรทัดเดียวว่า NO_FILES_ACCESS',
+'11. สถานะ OK ใช้เมื่อ ความมั่นใจในการจับคู่เป็น สูง ชื่อตรง ยอดก่อนหักตรง VAT และ WHT ตรง และพบเอกสารแสดงยอดเงิน เท่านั้น',
 '   ถ้าบัญชี "ไม่ตรง" (ไม่ใช่ไม่พบ) ให้ใช้ CHECK',
 '   นอกจากนั้นให้ใช้ CHECK',
-'10. ใช้เฉพาะ "ตารางใบสรุปการอนุมัติ" ท้ายข้อความนี้เป็นข้อมูลอ้างอิงทั้งหมด ตารางนี้ครบทุก Vendor ของเอกสารแล้ว',
+'12. ใช้เฉพาะ "ตารางใบสรุปการอนุมัติ" ท้ายข้อความนี้เป็นข้อมูลอ้างอิงทั้งหมด ตารางนี้ครบทุก Vendor ของเอกสารแล้ว',
 '   ห้ามอ่านหรือเดาเพิ่มจากหน้าเว็บ ภาพหน้าจอ หรือใบสรุปที่เปิดอยู่ใน Copilot',
-'   EXTRA_FILE ใช้เฉพาะไฟล์ที่ไม่มีรหัสนั้นในตารางนี้เท่านั้น',
 '',
 'รูปแบบคำตอบ มี 2 ส่วนต่อกัน',
 '',
 'ส่วนที่ 1 สำหรับคนอ่าน',
-'- ตารางสรุป คอลัมน์: Vendor | ยอดในใบสรุป | ยอดใน PDF | เอกสารที่พบ | ผล | หมายเหตุ',
-'  ใช้ ✅ ตรง, ⚠ ต้องตรวจ, ❌ ไม่พบไฟล์, ➕ ไฟล์นอกตาราง',
+'- ตารางสรุป คอลัมน์: Vendor | ไฟล์ที่ใช้ตรวจ | ยอดในใบสรุป | ยอดในเอกสาร | เอกสารที่พบ | ผล | หมายเหตุ',
+'  ใช้ ✅ ตรง, ⚠ ต้องตรวจ, ❌ ไม่พบเอกสาร, ➕ ไฟล์นอกตาราง',
 '- ตารางต้องมีครบทุกบรรทัดเท่ากับ RESULT ในส่วนที่ 2 เรียงตามลำดับเดียวกัน',
-'- คอลัมน์ "หมายเหตุ" บอกเหตุผลสั้นๆ ของ ⚠ เช่น "ชื่อสะกดต่าง" "VAT ไม่ตรง" "ไม่พบใบแจ้งหนี้"',
+'- คอลัมน์ "หมายเหตุ" บอกเหตุผลสั้นๆ ของ ⚠ เช่น "ชื่อสะกดต่าง" "VAT ไม่ตรง" "ไม่พบใบแจ้งหนี้" "จับคู่ไฟล์ไม่แน่ใจ"',
 '- ตามด้วยหัวข้อ "ประเด็นที่พบและควรตรวจเพิ่ม" ไม่เกิน 5 ข้อ สั้นๆ',
 '',
 'ส่วนที่ 2 สำหรับระบบอ่าน',
-'- ท้ายคำตอบ ใส่ code block เดียว ภายในมี 2 ชนิดบรรทัด ชนิดละ 1 บรรทัดต่อ Vendor',
-'  RESULT|รหัสVendor|สถานะ|ชื่อ|บัญชี|ยอดในไฟล์|ยอดก่อนหักในใบสรุป|หมายเหตุสั้นๆ',
-'  DOCS|รหัสVendor|เอกสารที่พบ(คั่นด้วย /)|VATในไฟล์|WHTในไฟล์|ภาษี|หมายเหตุสั้นๆ',
+'- ท้ายคำตอบ ใส่ code block เดียว ภายในมี 3 ชนิดบรรทัด ชนิดละ 1 บรรทัดต่อ Vendor (RESULT ต้องมี 1 บรรทัดต่อ Vendor ในตารางพอดี แม้จะใช้หลายไฟล์)',
+'  RESULT|รหัสVendor|สถานะ|ชื่อ|บัญชี|ยอดในไฟล์|ยอดก่อนหักในใบสรุป|หมายเหตุผลตรวจ',
+'  DOCS|รหัสVendor|เอกสารที่พบ(คั่นด้วย /)|VATในไฟล์|WHTในไฟล์|ภาษี|หมายเหตุเอกสาร',
+'  MATCH|รหัสVendor|ชื่อไฟล์ที่ใช้ตรวจ(คั่นด้วย /)|จับคู่ด้วย(คั่นด้วย / เช่น ชื่อ/บัญชี/ยอด/เลขภาษี/รหัส)|ความมั่นใจ(สูง/กลาง/ต่ำ)',
 '  - สถานะ ใช้ได้เฉพาะ: OK, CHECK, UNREADABLE, MISSING_FILE, EXTRA_FILE',
 '  - ชื่อ บัญชี และ ภาษี ใช้ได้เฉพาะ: ตรง, ไม่ตรง, ไม่พบ',
 '  - VATในไฟล์ และ WHTในไฟล์ ใส่ตัวเลข ถ้าเอกสารระบุว่าไม่มีให้ใส่ 0.00 ถ้าหาไม่พบให้ใส่ "ไม่พบ"',
 '  - ตัวเลขไม่ใส่ comma ทศนิยม 2 ตำแหน่ง',
+'  - หมายเหตุผลตรวจ (RESULT) ต้องใส่ทุกบรรทัด แม้สถานะ OK ให้สรุปสิ่งที่ตรวจและผลเทียบ เช่น "ใบรับเงิน 3 ฉบับรวม 11200.00 ตรง WHT 5%=560.00 สุทธิ 10640.00 ตรง" หรือ "Base 35000.00 VAT 7%=2450.00 WHT 3%=1050.00 สุทธิ 36400.00 ถูกต้อง"',
+'  - หมายเหตุเอกสาร (DOCS) ให้ระบุเลขเอกสารอ้างอิงที่พบ (เช่น SAPDoc / เลขที่ใบเสร็จ) และผล เช่น "SAPDoc 6100000130/6100000131 ยอดรวมและ WHT ถูกต้อง"',
+'  - ถ้าสถานะ CHECK ให้ระบุข้อผิดพลาดที่พบจริงเป็นข้อแรก',
+'  - ห้ามใส่ตัวอักษร | ในหมายเหตุ',
+'  - Vendor ที่สถานะ MISSING_FILE ไม่ต้องมีบรรทัด DOCS และ MATCH',
+'  - ไฟล์ที่เป็น EXTRA_FILE ให้ใส่ชื่อไฟล์ในช่องรหัสVendor ของ RESULT และไม่ต้องมี DOCS และ MATCH',
 '- บรรทัดสุดท้ายใน code block',
 '  SUMMARY|ทั้งหมด=n|OK=n|CHECK=n|อื่นๆ=n',
 '- ห้ามใส่ข้อความอื่นใน code block',
@@ -5770,21 +5786,22 @@ function aiBuildPrompt_(d, vrows, tpl){
 function aiParse_(text){
   const t = String(text||'');
   const num = s => { const x = parseFloat(String(s==null?'':s).replace(/[^0-9.\-]/g,'')); return isNaN(x) ? null : x; };
-  const re = /(RESULT|SUMMARY|DOCS)\|/g, hits = []; let m;
+  const re = /(RESULT|SUMMARY|DOCS|MATCH)\|/g, hits = []; let m;
   while((m = re.exec(t))) hits.push({ k:m[1], at:m.index, from:m.index+m[0].length });
-  const results = [], docs = {}; let summary = '';
+  const results = [], docs = {}, match = {}; let summary = '';
   hits.forEach((h,i)=>{
     let seg = t.slice(h.from, i+1<hits.length ? hits[i+1].at : t.length);
     seg = seg.split(/\r?\n|```/)[0].trim();
     if(h.k==='SUMMARY'){ summary = seg; return; }
     if(h.k==='DOCS'){ const g = seg.split('|'); if(g.length>=2){ (docs[String(g[0]).trim()] = docs[String(g[0]).trim()]||[]).push({ types:String(g[1]||'').trim(), vat:num(g[2]), wht:num(g[3]), tax:String(g[4]||'').trim(), note:g.slice(5).join('|').trim() }); } return; }
+    if(h.k==='MATCH'){ const g = seg.split('|'); if(g.length>=2){ (match[String(g[0]).trim()] = match[String(g[0]).trim()]||[]).push({ files:String(g[1]||'').trim(), basis:String(g[2]||'').trim(), conf:String(g[3]||'').trim() }); } return; }
     const f = seg.split('|');
     if(f.length < 5) return;
     results.push({ code:String(f[0]).trim(), status:String(f[1]).trim().toUpperCase(), nameRes:String(f[2]||'').trim(), acctRes:String(f[3]||'').trim(), file:num(f[4]), sumAmt:num(f[5]), note:f.slice(6).join('|').trim() });
   });
   let note = hits.length ? t.slice(0, hits[0].at) : t;
   note = note.replace(/```[a-zA-Z]*\s*$/,'').trim();
-  return { results, docs, summary, note, noAccess: /NO_FILES_ACCESS/.test(t) };
+  return { results, docs, match, summary, note, noAccess: /NO_FILES_ACCESS/.test(t) };
 }
 /* final verdict per vendor: Copilot's status AND the system's own comparison of the file amount with the gross amount */
 function aiEval_(parsed, vrows){
@@ -5803,7 +5820,7 @@ function aiEval_(parsed, vrows){
       if(r.nameRes==='ไม่ตรง') bad.push('ชื่อไม่ตรง');
       if(r.acctRes==='ไม่ตรง') bad.push('บัญชีไม่ตรง');
       if(r.status!=='OK' && !bad.length) bad.push('Copilot ให้สถานะ '+r.status);
-      if(bad.length){ s = 'WARN'; why = bad.join(', ')+(r.note?' · '+r.note:''); }
+      if(bad.length){ s = 'WARN'; why = bad.join(', '); }
     }
     let dtypes = '';
     const dl = (parsed.docs && parsed.docs[v.code]) || null, dd = dl && dl.shift();
@@ -5811,14 +5828,21 @@ function aiEval_(parsed, vrows){
       dtypes = dd.types;
       if(s==='OK' || s==='WARN'){
         const bad2 = [];
-        if(!/ใบวางบิล|ใบแจ้งหนี้|ใบเสร็จ|ใบสำคัญรับเงิน|ใบเสนอราคา|invoice|receipt|quotation|bill/i.test(dd.types)) bad2.push('ไม่พบเอกสารแสดงยอด (ใบวางบิล/ใบแจ้งหนี้/ใบเสร็จ/ใบสำคัญรับเงิน/ใบเสนอราคา)');
+        if(!/ใบวางบิล|ใบแจ้งหนี้|ใบเสร็จ|ใบรับเงิน|ใบสำคัญรับเงิน|ใบกำกับภาษี|ใบเสนอราคา|ใบสั่งซื้อ|ใบสั่งจ้าง|invoice|receipt|quotation|bill|purchase order/i.test(dd.types)) bad2.push('ไม่พบเอกสารหลัก (ใบวางบิล/ใบแจ้งหนี้/ใบเสร็จ/ใบรับเงิน/ใบสำคัญรับเงิน/ใบกำกับภาษี/ใบเสนอราคา อย่างใดอย่างหนึ่ง)');
         if(dd.vat!=null && Math.abs(dd.vat - v.vat) >= 0.05) bad2.push('VAT ในไฟล์ '+aiMoney_(dd.vat)+' ต่างจากตาราง '+aiMoney_(v.vat));
         if(dd.wht!=null && Math.abs(dd.wht - v.wht) >= 0.05) bad2.push('WHT ในไฟล์ '+aiMoney_(dd.wht)+' ต่างจากตาราง '+aiMoney_(v.wht));
-        if(dd.tax==='ไม่ตรง' && !bad2.length) bad2.push('ภาษีไม่ตรงตามเงื่อนไข'+(dd.note?' · '+dd.note:''));
+        if(dd.tax==='ไม่ตรง' && !bad2.length) bad2.push('ภาษีไม่ตรงตามเงื่อนไข');
         if(bad2.length){ why = (s==='WARN' && why ? why+', ' : '') + bad2.join(', '); s = 'WARN'; }
       }
     }
-    return { code:v.code, name:v.vname, sys:v.gross, file:r.file, s, why, docs:dtypes };
+    // Copilot's own explanation (RESULT note + DOCS note) is always shown in the remark column, also for ✅ rows
+    if(s==='OK' || s==='WARN'){
+      const det = [r.note, dd && dd.note].filter((x,i,a)=>x && a.indexOf(x)===i).join(' · ');
+      if(det) why = (why ? why+' · ' : '') + det;
+    }
+    const ml = (parsed.match && parsed.match[v.code]) || null, mm = ml && ml.shift();
+    if(mm && mm.conf==='ต่ำ' && (s==='OK' || s==='WARN')){ why = (why ? why+', ' : '') + 'จับคู่ไฟล์กับ Vendor นี้ไม่แน่ใจ (ความมั่นใจต่ำ)'; s = 'WARN'; }
+    return { code:v.code, name:v.vname, sys:v.gross, file:r.file, s, why, docs:dtypes, files:mm?mm.files:'', basis:mm?mm.basis:'', conf:mm?mm.conf:'' };
   });
   const extra = []; Object.keys(pool).forEach(k=>pool[k].forEach(r=>extra.push(r.code)));
   const ok = rows.filter(r=>r.s==='OK').length;
@@ -5841,11 +5865,11 @@ function aiRecFromEval_(ev, note, decs, img){
   const und = nonOkIdx.filter(i=>!dec(i).h).length;
   const rec = { v:1, by:me, role:state.user.role, uid:state.user.id, date:nowStr(), n:ev.rows.length, ok:ev.ok, warn:ev.warn,
     acc:nonOkIdx.filter(i=>dec(i).h==='A').length, rej:nonOkIdx.filter(i=>dec(i).h==='R').length, und:und, extra:ev.extra.length,
-    rows: ev.rows.map((r,i)=>Object.assign({ c:r.code, n:r.name||'', s:r.s, f:r.file, a:r.sys, d:(r.docs||'').slice(0,120), w:(r.why||'').slice(0,300) }, dec(i))), note:(note||'').slice(0,2500) };
+    rows: ev.rows.map((r,i)=>Object.assign({ c:r.code, n:r.name||'', s:r.s, f:r.file, a:r.sys, d:(r.docs||'').slice(0,120), w:(r.why||'').slice(0,500), fl:(r.files||'').slice(0,160), bs:(r.basis||'').slice(0,80), cf:(r.conf||'').slice(0,10) }, dec(i))), note:(note||'').slice(0,2500) };
   if(img) rec.img = img;
   return rec;
 }
-const AI_MSG_ = ['aiRead','aiEdit','aiSaveReq','aiAdmin'];
+const AI_MSG_ = ['aiRead','aiEdit','aiSaveReq','aiAdmin','aiShow','aiDel'];
 window.addEventListener('message', async function(ev){
   const m = ev.data;
   if(!m || AI_MSG_.indexOf(m.type)<0 || !ev.source) return;
@@ -5865,9 +5889,24 @@ window.addEventListener('message', async function(ev){
       reply({ ok:true, html:aiReportBlockHTML_(d, aiRecFromEval_(e2, p.note, [], img), true), n:e2.rows.length, warn:e2.warn });
       return;
     }
+    if(m.type==='aiShow'){ delete aiDrafts_[d.id]; reply({ ok:true, html:aiReportBlockHTML_(d) }); return; }
+    if(m.type==='aiDel'){
+      const me = fullName(state.user), old = aiCheckOf_(d);
+      const entry = { stage:state.user.role, actor:me, date:nowStr(), action:'ai_check_del', note:'ลบผลตรวจ Copilot เดิม'+(old ? ' (บันทึกโดย '+(old.by||'-')+' เมื่อ '+(old.date||'-')+')' : '') };
+      const patch = { id:d.id, aiCheck:'', historyLog:appendHistoryLog(d, entry), noNotify:true, modifiedBy:me, modifiedDate:nowStr() };
+      const res = await apiCall('updateDocument', patch);
+      if(!res || !res.success){ reply({ ok:false, error:'server' }); return; }
+      const keep = Object.assign({}, patch); delete keep.noNotify;
+      Object.assign(d, keep, res.document||{}); d.aiCheck = '';
+      delete aiDrafts_[d.id];
+      showToast('ลบผลตรวจ Copilot แล้ว');
+      reply({ ok:true });
+      render();
+      return;
+    }
     if(m.type==='aiEdit'){
       const a = aiCheckOf_(d); if(!a || !a.rows){ reply({ ok:false, error:'nodata' }); return; }
-      aiDrafts_[d.id] = { ev:{ rows:a.rows.map(r=>({ code:r.c, name:r.n, sys:r.a, file:r.f, s:r.s, why:r.w, docs:r.d })), extra:new Array(a.extra||0).fill(''), ok:a.ok, warn:a.warn }, note:a.note||'', img:a.img||'' };
+      aiDrafts_[d.id] = { ev:{ rows:a.rows.map(r=>({ code:r.c, name:r.n, sys:r.a, file:r.f, s:r.s, why:r.w, docs:r.d, files:r.fl, basis:r.bs, conf:r.cf })), extra:new Array(a.extra||0).fill(''), ok:a.ok, warn:a.warn }, note:a.note||'', img:a.img||'' };
       reply({ ok:true, html:aiReportBlockHTML_(d, a, true), n:a.rows.length, warn:a.warn });
       return;
     }
@@ -5909,7 +5948,7 @@ function aiReportBlockHTML_(d, recIn, edit){
     const nt = (warn && edit)
       ? `<div class="aiui" style="margin-top:3px;"><input data-dn="${i}" type="text" maxlength="120" value="${e(r.hn||'')}" placeholder="หมายเหตุของผู้ตรวจ" style="width:100%;font-size:11px;"></div><div class="aiprn n" style="color:#444;">${r.hn?'ผู้ตรวจ: '+e(r.hn):''}</div>`
       : (r.hn ? '<div style="color:#444;">ผู้ตรวจ: '+e(r.hn)+'</div>' : '');
-    return `<tr${warn?` data-warn="1" data-i="${i}" data-c="${e(r.c)}" data-h="${h}"`:''}><td>${e(r.c)}${warn?`<div class="aiui"><a class="aigo" data-go="${e(r.c)}">↑ ดูในใบสรุป</a></div>`:''}</td><td>${e(r.n)}</td><td class="n">${r.a==null?'-':aiMoney_(r.a)}</td><td class="n">${r.f==null?'-':aiMoney_(r.f)}</td><td>${e(r.d||'-')}</td><td style="font-weight:700;color:${r.s==='OK'?'#0a7a2f':'#b45309'};"><span style="white-space:nowrap;">${aiStatLabel_(r.s)}</span>${st}</td><td>${e(r.w||'')}${nt}</td></tr>`;
+    return `<tr${warn?` data-warn="1" data-i="${i}" data-c="${e(r.c)}" data-h="${h}"`:''}><td>${e(r.c)}${warn?`<div class="aiui"><a class="aigo" data-go="${e(r.c)}">↑ ดูในใบสรุป</a></div>`:''}</td><td>${e(r.n)}</td><td class="n">${r.a==null?'-':aiMoney_(r.a)}</td><td class="n">${r.f==null?'-':aiMoney_(r.f)}</td><td>${e(r.d||'-')}${(r.fl||r.bs)?'<div style="color:#666;font-size:9px;margin-top:2px;">'+(r.fl?'ไฟล์: '+e(r.fl):'')+(r.bs?' · จับคู่ด้วย '+e(r.bs):'')+(r.cf?' ('+e(r.cf)+')':'')+'</div>':''}</td><td style="font-weight:700;color:${r.s==='OK'?'#0a7a2f':'#b45309'};"><span style="white-space:nowrap;">${aiStatLabel_(r.s)}</span>${st}</td><td>${e(r.w||'')}${nt}</td></tr>`;
   }).join('');
   const note = String(a.note||'').trim();
   const img = (a.img && /^data:image\/(jpeg|png);base64,/.test(a.img)) ? a.img : (a.imgUrl && /^https:\/\//.test(a.imgUrl) ? a.imgUrl : '');
@@ -6405,6 +6444,7 @@ const PEN_POPUP_JS_ = `(function(){
         else if(id==='aiSv') doSave();
         else if(id==='aiRe') openPanel();
         else if(id==='aiEd') doEdit();
+        else if(id==='aiDel') doDel();
       });
       b.addEventListener('change', function(e){ if(e.target.id==='aiCf') aiCfOn = e.target.checked; });
     }
@@ -6420,10 +6460,10 @@ const PEN_POPUP_JS_ = `(function(){
       }
       h += '<div class="aib3">'+(rows.length ? '<button id="aiNext">⚠ ไปรายการถัดไป ▼</button><button id="aiAll">✔ ยืนยันยอมรับทุกข้อ</button><button id="aiClr">ล้างการตัดสิน</button>' : '')+
         '<label><input type="checkbox" id="aiCf"'+(aiCfOn?' checked':'')+'> ข้าพเจ้าได้ตรวจผลนี้แล้ว ยืนยันให้บันทึกเป็นหน้าสุดท้ายของใบสรุป</label>'+
-        '<button id="aiSv" class="pri">💾 บันทึกผลตรวจ</button><button id="aiRe">🤖 วางคำตอบใหม่</button></div>';
+        '<button id="aiSv" class="pri">💾 บันทึกผลตรวจ</button><button id="aiRe">🤖 วางคำตอบใหม่</button><button id="aiDel" class="dng">🗑 ลบหน้านี้ แล้วสร้างใหม่</button></div>';
     } else {
       h += '<div class="aib1"><b>🤖 มีผลตรวจ Copilot บันทึกไว้แล้ว</b> (อยู่หน้าสุดท้ายของใบสรุป) · ต้องตรวจ '+rows.length+' · ยอมรับ '+a+' · ไม่ยอมรับ '+r+' · ยังไม่ตัดสิน '+(rows.length-a-r)+'</div>'+
-        '<div class="aib3"><button id="aiEd">✏ แก้ไขการตัดสินใจ</button><button id="aiRe">🤖 ตรวจใหม่ (วางคำตอบใหม่)</button></div>';
+        '<div class="aib3"><button id="aiEd">✏ แก้ไขการตัดสินใจ</button><button id="aiRe">🤖 ตรวจใหม่ (วางคำตอบใหม่)</button><button id="aiDel" class="dng">🗑 ลบผลตรวจที่บันทึกไว้</button></div>';
     }
     b.innerHTML = h; b.style.display = 'block';
     document.body.style.paddingBottom = Math.ceil(b.offsetHeight + 20) + 'px';
@@ -6437,6 +6477,22 @@ const PEN_POPUP_JS_ = `(function(){
     build(); wire(); sz(); render(); markMain();
   }
   function goAiPage(){ var ap = host.querySelector('.page.aiscr'); if(ap) ap.scrollIntoView({block:'start', behavior:'smooth'}); }
+  function doDel(){
+    var NLc = String.fromCharCode(10);
+    if(aiDirty){
+      if(!confirm('ลบหน้าผลตรวจฉบับร่างนี้ทิ้ง (รวมการตัดสินที่เลือกไว้)?'+NLc+(aiHasSaved ? 'ผลที่เคยบันทึกไว้จะกลับมาแสดงตามเดิม' : '')+NLc+NLc+'จากนั้นจะเปิดแผงให้วางคำตอบใหม่')) return;
+      aiCall('aiShow').then(function(r){
+        aiDirty = false; aiCfOn = false;
+        rebuildAi(aiHasSaved && r && r.ok ? r.html : null); updateBar(); openPanel();
+      });
+      return;
+    }
+    if(!confirm('ลบผลตรวจ Copilot ที่บันทึกไว้ออกจากใบสรุป?'+NLc+'(ประวัติเอกสารจะบันทึกว่ามีการลบ)'+NLc+NLc+'จากนั้นจะเปิดแผงให้วางคำตอบใหม่')) return;
+    aiCall('aiDel').then(function(r){
+      if(r && r.ok){ aiHasSaved = false; aiDirty = false; rebuildAi(null); updateBar(); aiToast('ลบผลตรวจแล้ว'); openPanel(); }
+      else aiToast(aiErr(r && r.error));
+    });
+  }
   function doEdit(){
     aiCall('aiEdit').then(function(r){
       if(r && r.ok){ aiDirty = true; aiCfOn = false; rebuildAi(r.html); updateBar(); goAiPage(); }
@@ -6673,8 +6729,12 @@ function paymentApprovalHTML(){
           <div style="margin-bottom:10px;padding:10px 12px;background:#fff;border:1px solid var(--stamp-red);border-radius:7px;font-size:12.5px;white-space:pre-line;">
             <strong style="color:var(--stamp-red);">เหตุผลที่ถูกตีกลับจากผู้อนุมัติ Payment:</strong> ${v.approverNote||'ไม่ได้ระบุเหตุผล'}
           </div>
+          <div style="width:100%;margin-bottom:8px;">
+            <textarea id="pv-note-${v.id}" placeholder="เหตุผลที่ส่งกลับให้การเงิน (จำเป็นเมื่อกด ส่งกลับให้การเงินแก้ไข)" style="width:100%;"></textarea>
+          </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-sm btn-approve" onclick="resubmitPaymentVoucher('${v.id}')">↻ ส่งต่อผู้อนุมัติ Payment ใหม่</button>
+            <button class="btn btn-sm btn-reject" onclick="pvBounceToFinance('${v.id}')" title="ส่งกลับให้การเงินแก้ไข/ยกเลิกชุดรวบจ่าย เช่น เมื่อสิ่งที่ผู้อนุมัติติดมาแก้ที่ผู้ตรวจสอบไม่ได้">↺ ส่งกลับให้การเงินแก้ไข</button>
           </div>
         </td>
       </tr>`;
@@ -6749,6 +6809,24 @@ function pvDueLabel_(info){
   return fmtDate(info.dues[0]) + (info.dues.length>1 ? ' <span style="font-size:10.5px;color:var(--ink-soft);">(+'+(info.dues.length-1)+' วัน)</span>' : '');
 }
 function setPvCompany(v){ state.pvCompany = v; state.expandedRow=null; render(); }
+// reviewer cannot fix what the approver rejected → send the batch on to finance (same status as a normal reviewer reject)
+async function pvBounceToFinance(id){
+  const v = state.paymentVouchers.find(x=>x.id===id);
+  if(!v) return;
+  if(v.status!=='ตีกลับแก้ไข(ผู้อนุมัติPayment)'){ showToast('สถานะรายการเปลี่ยนไปแล้ว กรุณาตรวจสอบอีกครั้ง'); render(); return; }
+  if(!pvCanActOnStage(v)){ showToast('รายการนี้ถูกมอบหมายให้ผู้อื่นดำเนินการ คุณไม่มีสิทธิ์ทำรายการนี้'); return; }
+  const noteEl = document.getElementById('pv-note-'+id);
+  const note = noteEl ? noteEl.value.trim() : '';
+  if(!note){ showToast('กรุณาระบุเหตุผลที่ส่งกลับให้การเงิน เพื่อให้ทราบว่าต้องแก้อะไร'); return; }
+  const ok = await confirmBox_('ยืนยันส่งกลับให้การเงินแก้ไข', 'Doc Payment '+(v.docPayment||displayId(id))+'\n\nชุดนี้จะถูกส่งกลับไปที่การเงิน (การเงินยกเลิกชุดรวบจ่ายเพื่อรวบจ่ายใหม่ได้)\nเหตุผล: '+note, 'ส่งกลับ', 'reject');
+  if(!ok) return;
+  const cur = state.paymentVouchers.find(x=>x.id===id);
+  if(!cur || cur.status!=='ตีกลับแก้ไข(ผู้อนุมัติPayment)'){ showToast('สถานะรายการเปลี่ยนไปแล้ว กรุณาตรวจสอบอีกครั้ง'); render(); return; }
+  let history = [];
+  try{ history = v.historyLog ? JSON.parse(v.historyLog) : []; }catch(e){ history = []; }
+  history.push({ stage:'ผู้ตรวจสอบ Payment', actor:fullName(state.user), date:nowStr(), note:note, action:'reject' });
+  bgUpdateDoc_(v, { id, status:'ตีกลับแก้ไข(ผู้ตรวจสอบPayment)', reviewerNote:note, historyLog:JSON.stringify(history) }, 'ส่งกลับให้การเงินแล้ว', 'updatePaymentVoucher');
+}
 async function processPaymentStage(id, decision){
   const v = state.paymentVouchers.find(x=>x.id===id);
   if(!v) return;
