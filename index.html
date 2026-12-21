@@ -9512,6 +9512,7 @@ function reportPaymentHTML(){
       <td>${b.stage.key==='none' ? '<span style="color:var(--ink-soft);">-</span>' : `<span class="status-pill ${b.stage.rejected?'reject':''}">${b.stage.label}</span>${(b.stage.key==='review'||b.stage.key==='approve') && pvStageWho_(b.stage) ? `<div style="font-size:11px;color:var(--ink-soft);margin-top:3px;">รอ: ${pvStageWho_(b.stage)}</div>`:''}`}</td>
       <td style="white-space:nowrap;">
         ${b.docPaymentLink ? `<a class="icon-btn ql-payment" href="${b.docPaymentLink}" target="_blank" rel="noopener" title="เปิดไฟล์สลิป/หลักฐานการโอน">${PAYMENT_SLIP_SVG}</a>` : slipMissingBtn_(b.docPayment, b.companyCode)}
+        ${b.stage.v && canRecallPv_(b.stage.v) ? `<button class="icon-btn" style="color:#b45309;border-color:#b45309;" title="ถอนใบรวบจ่ายกลับมาที่การเงิน (ใช้ได้เฉพาะตอนที่ผู้ตรวจสอบ/ผู้อนุมัติ Payment ยังไม่ดำเนินการ)" onclick="recallPaymentBatch('${String(b.stage.v.id).replace(/[\\']/g,'')}')">↩</button>` : ''}
         <button class="icon-btn dl-icon" title="ดาวน์โหลด / พิมพ์ใบสำคัญจ่าย" onclick="openPaymentReport('${b.docPayment}','${b.companyCode||''}')">${DOWNLOAD_SVG}</button>
       </td>
     </tr>`).join('') : `<tr class="empty-row"><td colspan="14">ไม่พบประวัติการจ่ายเงินที่ตรงกับตัวกรอง</td></tr>`;
