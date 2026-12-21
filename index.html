@@ -309,6 +309,18 @@ tbody tr:hover{background:rgba(184,144,42,0.05);}
 .toast.show{opacity:1;transform:translateY(0);}
 .role-tag{font-size:10.5px;background:var(--navy);color:#fff;padding:2px 8px;border-radius:20px;}
 hr.div{border:none;border-top:1px solid var(--line);margin:18px 0;}
+
+.vco{position:fixed;display:none;z-index:99999;background:var(--paper,#fff);color:var(--ink,#222);border:1px solid var(--line,#c9c4b5);border-radius:10px;box-shadow:0 10px 32px rgba(0,0,0,.28);overflow-y:auto;-webkit-overflow-scrolling:touch;font-size:13.5px;}
+.vco-hint{padding:8px 12px;font-size:12px;color:var(--ink-soft,#777);border-bottom:1px solid var(--line,#e5e0d2);position:sticky;top:0;background:inherit;}
+.vco-g{border-bottom:1px solid var(--line,#e5e0d2);}
+.vco-h{padding:8px 12px 3px;line-height:1.35;word-break:break-word;}
+.vco-h.clk,.vco-a.clk{cursor:pointer;}
+.vco-h.clk:hover,.vco-a.clk:hover{background:rgba(201,162,39,.16);}
+.vco-n{font-weight:600;}
+.vco-b{display:inline-block;margin-left:6px;font-size:11px;background:#C9A227;color:#fff;border-radius:9px;padding:1px 8px;}
+.vco-add{float:right;font-size:11.5px;color:var(--navy,#1f3a5f);text-decoration:underline;cursor:pointer;padding:2px 4px;}
+.vco-a{padding:6px 12px 6px 26px;font-size:12.5px;color:var(--ink-soft,#555);min-height:30px;}
+.vco-no{font-style:italic;opacity:.75;}
 </style>
 </head>
 <body>
@@ -634,6 +646,250 @@ function fillVendorNamesFromMaster_(lines, co){
   });
   return n;
 }
+
+/* ============ MULTI-ACCOUNT VENDORS + VENDOR PICKER ============ */
+function sameAcct_(a,b){ const x=String(a||'').replace(/\s+/g,''), y=String(b||'').replace(/\s+/g,''); return !!x && x===y; }
+// every bank account of a vendor (one Vendor Master row each); rows with neither account nor bank are not accounts
+function vendorAccounts_(co, code, name){
+  const c = String(code||'').trim(); if(!c) return [];
+  const all = vendorsFor_(co);
+  let list = all.filter(v=>String(v.vendorCode)===c);
+  const own = list.filter(v=>String(v.companyCode)===String(co)); if(own.length) list = own;
+  if(!list.length && isOtdCode_(c) && name){
+    const base = c.toLowerCase(), nk = vendorNameKey_(name);
+    list = all.filter(v=>vendorSapCode_(v).toLowerCase()===base && vendorNameKey_(v.vendorName)===nk);
+  }
+  return list.filter(v=>v.bankAccount || v.bankName);
+}
+// bank of one SAP line: when the vendor has several accounts the one chosen on the line wins; otherwise the Master (as before)
+function lineBankOf_(co, l, vRec){
+  const accts = vendorAccounts_(co, l.vendor, l.vendorName);
+  if(accts.length>1 && l.bankAccount){
+    const hit = accts.find(a=>sameAcct_(a.bankAccount, l.bankAccount));
+    if(hit) return { acct:hit.bankAccount||'', bank:hit.bankName||l.bankName||'' };
+  }
+  return { acct:(vRec&&vRec.bankAccount)||l.bankAccount||'', bank:(vRec&&vRec.bankName)||l.bankName||'' };
+}
+function acctSelHTML_(co, code, name, sel, id, onchange, w){
+  const accts = vendorAccounts_(co, code, name); if(accts.length<2) return '';
+  const e = admEsc_, ok = accts.some(a=>sameAcct_(a.bankAccount, sel));
+  return `<select id="${id}" class="sap-input" title="Vendor นี้มี ${accts.length} บัญชี — เลือกบัญชีที่จะโอน" style="width:${w||200}px;font-size:11.5px;${ok?'':'border-color:var(--stamp-red,#C0392B);'}" onchange="${onchange}"><option value="">— เลือกบัญชี (${accts.length} บัญชี) —</option>${accts.map(a=>`<option value="${e(a.bankAccount||'')}" data-bank="${e(a.bankName||'')}" ${sameAcct_(a.bankAccount,sel)?'selected':''}>${e((a.bankName||'-')+' · '+(a.bankAccount||'-'))}</option>`).join('')}</select>`;
+}
+// lines (or the single vendor) of a document whose vendor has several accounts but none was chosen
+function acctMissing_(id){
+  const doc = state.documents.find(d=>d.id===id); if(!doc) return [];
+  const stored = parseSapLines(doc), out = [];
+  if(stored.length>1){
+    const lines = document.getElementById('sapline-pay-'+id+'-0') ? gatherCurrentSapLinesFromDOM(id) : stored;
+    lines.forEach((l,i)=>{ const a = vendorAccounts_(doc.companyCode, l.vendor, l.vendorName); if(a.length>1 && !a.some(x=>sameAcct_(x.bankAccount,l.bankAccount))) out.push('เลือกบัญชีธนาคารของ Vendor '+(l.vendor||'')+' (บรรทัด '+displayId(l.subId||(id+'-'+(i+1)))+')'); });
+  } else {
+    const vEl = document.getElementById('vendor-'+id), nEl = document.getElementById('vendorName-'+id);
+    const code = vEl ? vEl.value.trim() : doc.vendor, nm = nEl ? nEl.value.trim() : doc.vendorName;
+    const a = vendorAccounts_(doc.companyCode, code, nm);
+    if(a.length>1){
+      const hid = document.getElementById('manualBankAccount-'+id);
+      const cur = hid ? hid.value : doc.manualBankAccount;
+      if(!a.some(x=>sameAcct_(x.bankAccount,cur))) out.push('เลือกบัญชีธนาคารของ Vendor '+(code||''));
+    }
+  }
+  return out;
+}
+const VENDOR_ADD_ROLES_ = ['Admin','นักบัญชี','ผู้ตรวจสอบ','เจ้าหน้าที่การเงิน','หัวหน้าแผนกการเงิน'];
+function canAddVendorAcct_(){ return !!state.user && VENDOR_ADD_ROLES_.includes(state.user.role); }
+function vendorAddAcctDlg_(co, code, name, after){
+  const e = admEsc_;
+  debtDialog_(`<div style="font-weight:700;margin-bottom:6px;">เพิ่มบัญชีธนาคารให้ Vendor</div>
+    <div style="font-size:13px;margin-bottom:10px;"><b>${e(code)}</b> — ${e(name||'')} · บริษัท ${e(co)}</div>
+    <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:10px;">
+      <div class="field" style="margin:0;"><label>ธนาคาร</label><input id="vaa-bank" type="text" placeholder="เช่น ธ.กสิกรไทย" style="width:100%;"></div>
+      <div class="field" style="margin:0;"><label>เลขที่บัญชี</label><input id="vaa-acct" type="text" inputmode="numeric" placeholder="เช่น 123-4-56789-0" style="width:100%;"></div>
+    </div>
+    <div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end;"><button class="btn btn-outline" onclick="document.getElementById('debtDlg').remove()">ยกเลิก</button><button class="btn btn-primary" id="vaa-ok">บันทึกบัญชี</button></div>`);
+  setTimeout(()=>{ const b = document.getElementById('vaa-ok'); if(!b) return;
+    b.onclick = async ()=>{
+      const bank = document.getElementById('vaa-bank').value.trim(), acct = document.getElementById('vaa-acct').value.trim();
+      if(!acct){ showToast('กรอกเลขที่บัญชี'); return; }
+      b.disabled = true;
+      const r = await apiCall('addVendorAccount', { companyCode:co, vendorCode:code, vendorName:name, bankAccount:acct, bankName:bank });
+      if(!r || !r.success){ b.disabled = false; showToast(r && r.error==='duplicate_account' ? 'Vendor นี้มีเลขที่บัญชีนี้อยู่แล้ว' : r && r.error==='forbidden' ? 'คุณไม่มีสิทธิ์เพิ่มบัญชี' : r && r.error==='unknown_action' ? 'ต้อง Deploy Code.gs เวอร์ชันใหม่ก่อน' : 'เพิ่มบัญชีไม่สำเร็จ ลองใหม่อีกครั้ง'); return; }
+      const rec = r.vendor || { companyCode:co, vendorCode:code, vendorName:name, bankAccount:acct, bankName:bank };
+      const blank = state.vendors.find(v=>String(v.companyCode)===String(co) && String(v.vendorCode)===String(code) && !v.bankAccount && !v.bankName);
+      if(blank){ blank.bankAccount = acct; blank.bankName = bank; } else state.vendors.push(rec);
+      try{ cacheSave_(); }catch(_){}
+      document.getElementById('debtDlg').remove(); showToast('เพิ่มบัญชีให้ Vendor แล้ว');
+      if(after) after(rec); else render();
+    }; setTimeout(()=>{ const i = document.getElementById('vaa-bank'); if(i) i.focus(); }, 30); }, 0);
+}
+
+/* ---- vendor picker (replaces the browser datalist: wider, full names, bank/account, one row per account) ---- */
+const VCO = { el:null, input:null, groups:[], keep:false, picking:false, co:'' };
+function vcoIsInput_(el){ return !!el && el.tagName==='INPUT' && (el.dataset.vco==='1' || /vendor-dl/.test(el.getAttribute('list')||'')); }
+function vcoCompany_(el){
+  const id = el.id||''; let m;
+  if((m = id.match(/^sapline-vendor-(.+)-(\d+)$/))) return (state.documents.find(x=>x.id===m[1])||{}).companyCode||'';
+  if(id==='manual-vendor') return state.pendingSapImport ? ((state.documents.find(x=>x.id===state.pendingSapImport.id)||{}).companyCode||'') : '';
+  if((m = id.match(/^vendor-(.+)$/))){ const d = state.documents.find(x=>x.id===m[1]); if(d) return d.companyCode||''; }
+  return currentFormCompany_();
+}
+function vcoGroups_(co, q){
+  const map = {}, order = [];
+  vendorsFor_(co).forEach(v=>{
+    const k = String(v.companyCode||'')+'|'+v.vendorCode;
+    if(!map[k]){ map[k] = { code:v.vendorCode, name:v.vendorName, co:String(v.companyCode||''), rows:[] }; order.push(k); }
+    if(v.bankAccount || v.bankName) map[k].rows.push(v);
+  });
+  let gs = order.map(k=>map[k]);
+  const qs = String(q||'').toLowerCase().split(/\s+/).filter(Boolean);
+  if(qs.length){
+    gs = gs.filter(g=>{ const hay = (g.code+' '+g.name+' '+g.rows.map(r=>(r.bankName||'')+' '+(r.bankAccount||'')+' '+String(r.bankAccount||'').replace(/\D/g,'')).join(' ')).toLowerCase(); return qs.every(t=>hay.includes(t)); });
+    const q0 = qs[0];
+    gs.sort((a,b)=>(String(b.code).toLowerCase().startsWith(q0)?1:0)-(String(a.code).toLowerCase().startsWith(q0)?1:0));
+  }
+  return gs;
+}
+function vcoRender_(){
+  const el = VCO.input; if(!el || !VCO.el) return;
+  const e = admEsc_, q = el.value.trim();
+  const all = vcoGroups_(VCO.co, q); VCO.groups = all.slice(0, 40);
+  const canAdd = canAddVendorAcct_();
+  const body = VCO.groups.map((g,gi)=>{
+    const multi = g.rows.length>1;
+    const head = `<div class="vco-h ${multi?'':'clk'}" data-g="${gi}" data-a="-1"><b class="mono">${e(g.code)}</b> <span class="vco-n">${e(g.name||'')}</span>${multi?` <span class="vco-b">${g.rows.length} บัญชี — เลือกบัญชี</span>`:''}${(canAdd && g.co)?` <a class="vco-add" data-add="${gi}">＋ บัญชี</a>`:''}</div>`;
+    const accts = g.rows.length ? g.rows.map((r,ai)=>`<div class="vco-a clk" data-g="${gi}" data-a="${ai}">🏦 ${e(r.bankName||'-')} · <span class="mono">${e(r.bankAccount||'-')}</span></div>`).join('') : `<div class="vco-a vco-no clk" data-g="${gi}" data-a="-1">ไม่มีข้อมูลบัญชีใน Master</div>`;
+    return `<div class="vco-g">${head}${accts}</div>`;
+  }).join('');
+  VCO.el.innerHTML = `<div class="vco-hint">${q ? 'พบ '+all.length+' Vendor'+(all.length>40?' (แสดง 40 รายการแรก — พิมพ์เพิ่มเพื่อกรอง)':'') : 'พิมพ์รหัส ชื่อ หรือเลขบัญชีเพื่อค้นหา'}</div>${body || '<div class="vco-hint">ไม่พบ Vendor ที่ตรงกัน</div>'}`;
+  vcoPlace_();
+}
+function vcoPlace_(){
+  const el = VCO.input, box = VCO.el; if(!el || !box) return;
+  const r = el.getBoundingClientRect(), vw = window.innerWidth, vh = window.innerHeight;
+  const w = Math.min(Math.max(r.width, 560), vw-16);
+  let left = Math.min(Math.max(8, r.left), vw-w-8);
+  const below = vh - r.bottom - 12, above = r.top - 12;
+  const useBelow = below >= 220 || below >= above;
+  box.style.width = w+'px'; box.style.left = left+'px';
+  box.style.maxHeight = Math.max(160, Math.min(vh*0.6, useBelow ? below : above))+'px';
+  if(useBelow){ box.style.top = (r.bottom+2)+'px'; box.style.bottom = 'auto'; } else { box.style.bottom = (vh - r.top + 2)+'px'; box.style.top = 'auto'; }
+}
+function vcoOpen_(el){
+  if(el.hasAttribute('list')) el.removeAttribute('list');
+  el.dataset.vco = '1'; el.setAttribute('autocomplete','off');
+  VCO.input = el; VCO.co = vcoCompany_(el);
+  if(!VCO.el){ const d = document.createElement('div'); d.id = 'vco'; d.className = 'vco'; document.body.appendChild(d); VCO.el = d;
+    d.addEventListener('pointerdown', ()=>{ VCO.keep = true; setTimeout(()=>{ VCO.keep = false; }, 700); });
+    d.addEventListener('mousedown', ev=>ev.preventDefault());
+    d.addEventListener('click', ev=>{
+      const add = ev.target.closest('[data-add]');
+      if(add){ ev.preventDefault(); const g = VCO.groups[+add.dataset.add]; if(g){ const inp = VCO.input; vcoClose_(); vendorAddAcctDlg_(g.co, g.code, g.name, ()=>{ if(inp){ inp.focus(); } }); } return; }
+      const it = ev.target.closest('.clk'); if(!it) return;
+      vcoPick_(+it.dataset.g, +it.dataset.a);
+    });
+  }
+  VCO.el.style.display = 'block'; vcoRender_();
+}
+function vcoClose_(){ if(VCO.el) VCO.el.style.display = 'none'; VCO.input = null; VCO.keep = false; }
+function vcoPick_(gi, ai){
+  const g = VCO.groups[gi], el = VCO.input; if(!g || !el) return;
+  const rec = ai>=0 ? g.rows[ai] : (g.rows[0]||null);
+  const multi = g.rows.length>1;
+  VCO.picking = true;
+  el.value = g.code+' — '+g.name;
+  el.dispatchEvent(new Event('input', { bubbles:true }));
+  VCO.picking = false;
+  vcoStore_(el, g, multi ? rec : null);
+  vcoClose_();
+}
+// remember the chosen account where each form keeps it
+function vcoStore_(el, g, rec){
+  const id = el.id||'', acct = rec ? (rec.bankAccount||'') : '', bank = rec ? (rec.bankName||'') : ''; let m;
+  if((m = id.match(/^sapline-vendor-(.+)-(\d+)$/))){
+    const ba = document.getElementById('sapline-bankacct-'+m[1]+'-'+m[2]), bn = document.getElementById('sapline-bankname-'+m[1]+'-'+m[2]);
+    if(ba) ba.value = acct; if(bn) bn.value = bank; return;
+  }
+  if(id==='saown-vendor'){ saOwnAcctSet_(acct, bank); return; }
+  if((m = id.match(/^saownsap-vendor-(\d+)$/))){ el.dataset.acct = acct; el.dataset.bank = bank; saOwnLineAcctUI_(+m[1]); return; }
+  if((m = id.match(/^vendor-(.+)$/)) && state.documents.find(d=>d.id===m[1])){ docAcctSet_(m[1], acct, bank); return; }
+}
+document.addEventListener('focusin', ev=>{ const el = ev.target; if(vcoIsInput_(el) && !el.readOnly && !el.disabled){ if(VCO.input!==el) vcoOpen_(el); } });
+document.addEventListener('input', ev=>{ const el = ev.target; if(VCO.picking) return; if(vcoIsInput_(el)){ if(VCO.input!==el || !VCO.el || VCO.el.style.display==='none') vcoOpen_(el); else vcoRender_(); } });
+document.addEventListener('focusout', ev=>{ if(ev.target===VCO.input) setTimeout(()=>{ if(VCO.input && document.activeElement!==VCO.input && !VCO.keep) vcoClose_(); }, 220); });
+document.addEventListener('keydown', ev=>{
+  if(!VCO.input || ev.target!==VCO.input) return;
+  if(ev.key==='Escape'){ vcoClose_(); return; }
+  if(ev.key==='Enter'){ const first = VCO.el && VCO.el.querySelector('.vco-g .clk'); if(first && VCO.groups.length===1){ ev.preventDefault(); vcoPick_(+first.dataset.g, +first.dataset.a); } }
+});
+window.addEventListener('resize', ()=>{ if(VCO.input) vcoPlace_(); });
+window.addEventListener('scroll', ()=>{ if(VCO.input) vcoPlace_(); }, true);
+
+// --- approval screen: SAP line ---
+function refreshSapLineAcct_(docId, i){
+  const doc = state.documents.find(d=>d.id===docId); if(!doc) return;
+  const l = parseSapLines(doc)[i]; if(!l) return;
+  const c = document.getElementById('sapline-acct-'+docId+'-'+i);
+  if(c) c.innerHTML = acctSelHTML_(doc.companyCode, l.vendor, l.vendorName, l.bankAccount, 'sapline-acctsel-'+docId+'-'+i, "onSapLineAcctPick_('"+docId+"',"+i+")", 175);
+  const vc = document.getElementById('sapline-vendorcode-'+docId+'-'+i); if(vc) vc.textContent = l.vendor||'-';
+}
+function onSapLineAcctPick_(docId, i){
+  const sel = document.getElementById('sapline-acctsel-'+docId+'-'+i); if(!sel) return;
+  const acct = sel.value, opt = sel.selectedOptions[0], bank = opt ? (opt.dataset.bank||'') : '';
+  const ba = document.getElementById('sapline-bankacct-'+docId+'-'+i), bn = document.getElementById('sapline-bankname-'+docId+'-'+i);
+  const doc = state.documents.find(d=>d.id===docId); if(!doc) return;
+  const lines = parseSapLines(doc); if(!lines[i]) return;
+  const prevBank = (bn && bn.value) || lines[i].bankName || ((findVendor_(doc.companyCode, lines[i].vendor, lines[i].vendorName)||{}).bankName) || '';
+  if(ba) ba.value = acct; if(bn) bn.value = bank;
+  lines[i].bankAccount = acct; lines[i].bankName = bank; doc.sapLines = JSON.stringify(lines);
+  const ps = document.getElementById('sapline-pay-'+docId+'-'+i);
+  if(ps && acct){ const want = payTypeFromBank_(bank), prev = payTypeFromBank_(prevBank); if(want && (!ps.value || ps.value===prev)) ps.value = want; }
+  sel.style.borderColor = acct ? '' : 'var(--stamp-red,#C0392B)';
+  refreshSapLineView_(docId, i);
+  markSapLinesUnsaved(docId);
+}
+// --- approval screen: single vendor on the document ---
+function onDocAcctChange_(id){
+  const sel = document.getElementById('vacct-'+id); if(!sel) return;
+  const opt = sel.selectedOptions[0];
+  const ha = document.getElementById('manualBankAccount-'+id), hn = document.getElementById('manualBankName-'+id);
+  if(ha) ha.value = sel.value; if(hn) hn.value = opt ? (opt.dataset.bank||'') : '';
+  sel.style.borderColor = sel.value ? '' : 'var(--stamp-red,#C0392B)';
+  const doc = state.documents.find(d=>d.id===id); if(doc && sel.value){ applyPayTypeFromVendor_('payType-'+id, { bankName: hn ? hn.value : '' }); }
+}
+function docAcctSet_(id, acct, bank){
+  const sel = document.getElementById('vacct-'+id); if(!sel) return;
+  sel.value = acct || ''; onDocAcctChange_(id);
+}
+// --- own SAP entry form ---
+function onSaOwnAcctChange_(){ const s2 = document.getElementById('saown-acct'); if(!s2) return; s2.style.borderColor = s2.value ? '' : 'var(--stamp-red,#C0392B)'; const o = s2.selectedOptions[0]; if(s2.value && o) applyPayTypeFromVendor_('payType', { bankName:o.dataset.bank||'' }); }
+function saOwnAcctSet_(acct, bank){
+  const sel = document.getElementById('saown-acct'); if(!sel) return;
+  sel.value = acct || ''; sel.style.borderColor = sel.value ? '' : 'var(--stamp-red,#C0392B)';
+  if(acct) applyPayTypeFromVendor_('payType', { bankName: bank });
+}
+function saOwnLineAcctUI_(i){
+  const el = document.getElementById('saownsap-vendor-'+i), box = document.getElementById('saownsap-acct-'+i); if(!el || !box) return;
+  const vn = document.getElementById('saownsap-vendorname-'+i);
+  const co = currentFormCompany_(), a = vendorAccounts_(co, el.value.trim(), vn ? vn.value : '');
+  if(a.length<2){ el.dataset.acct = ''; el.dataset.bank = ''; box.innerHTML = ''; return; }
+  if(!a.some(x=>sameAcct_(x.bankAccount, el.dataset.acct))){ el.dataset.acct = ''; el.dataset.bank = ''; }
+  box.innerHTML = acctSelHTML_(co, el.value.trim(), vn ? vn.value : '', el.dataset.acct||'', 'saownsap-acctsel-'+i, 'onSaOwnLineAcctPick_('+i+')', 150);
+}
+function onSaOwnLineAcctPick_(i){
+  const sel = document.getElementById('saownsap-acctsel-'+i), el = document.getElementById('saownsap-vendor-'+i); if(!sel || !el) return;
+  el.dataset.acct = sel.value; el.dataset.bank = sel.selectedOptions[0] ? (sel.selectedOptions[0].dataset.bank||'') : '';
+  sel.style.borderColor = sel.value ? '' : 'var(--stamp-red,#C0392B)'; updateSaOwnPayTypeFlags_();
+}
+function saOwnAcctMissing_(lines){
+  const co = currentFormCompany_(), out = [];
+  if(lines && lines.length>=2){
+    lines.forEach((l,i)=>{ const a = vendorAccounts_(co, l.vendor, l.vendorName); if(a.length>1 && !a.some(x=>sameAcct_(x.bankAccount,l.bankAccount))) out.push('เลือกบัญชีธนาคารของ Vendor '+(l.vendor||'')+' (บรรทัดที่ '+(i+1)+')'); });
+  } else {
+    const v = document.getElementById('saown-vendor'), n = document.getElementById('saown-vendorName'), sel = document.getElementById('saown-acct');
+    const a = vendorAccounts_(co, v ? v.value.trim() : '', n ? n.value : '');
+    if(a.length>1 && !(sel && sel.value && a.some(x=>sameAcct_(x.bankAccount, sel.value)))) out.push('เลือกบัญชีธนาคารของ Vendor '+(v?v.value:''));
+  }
+  return out;
+}
+
 function findVendorByLabel_(co, label){ return vendorsFor_(co).find(v=>`${v.vendorCode} — ${v.vendorName}`===label) || null; }
 function vendorOptionsHTML_(co){ return vendorsFor_(co).map(v=>`<option value="${v.vendorCode} — ${v.vendorName}">`).join(''); }
 function currentFormCompany_(){ const el = document.querySelector('form select[name="companyCode"]'); return el ? el.value : ''; }
@@ -672,16 +928,26 @@ function vendorBankInfoText(vendorCode, co, vname){
   return `เลขที่บัญชี: ${v.bankAccount||'-'} · ธนาคาร: ${v.bankName||'-'}`;
 }
 function vendorBankAccountFor(d){
+  const accts = vendorAccounts_(d.companyCode, d.vendor, d.vendorName);
+  if(accts.length>1){ const hit = accts.find(a=>sameAcct_(a.bankAccount, d.manualBankAccount)); return (hit||accts[0]).bankAccount||''; }
   if(d.manualBankAccount) return d.manualBankAccount;
   const v = findVendor_(d.companyCode, d.vendor, d.vendorName);
   return (v && v.bankAccount) || '';
 }
 function vendorBankNameFor(d){
+  const accts = vendorAccounts_(d.companyCode, d.vendor, d.vendorName);
+  if(accts.length>1){ const hit = accts.find(a=>sameAcct_(a.bankAccount, d.manualBankAccount)); return (hit||accts[0]).bankName||''; }
   if(d.manualBankName) return d.manualBankName;
   const v = findVendor_(d.companyCode, d.vendor, d.vendorName);
   return (v && v.bankName) || '';
 }
 function vendorBankBlockHTML(d){
+  const accts = vendorAccounts_(d.companyCode, d.vendor, d.vendorName);
+  if(accts.length>1){
+    const hit = accts.find(a=>sameAcct_(a.bankAccount, d.manualBankAccount));
+    const e = admEsc_;
+    return `<div class="sap-wrap"><label>บัญชีที่จะโอน <span style="font-weight:400;text-transform:none;color:var(--stamp-red);">(Vendor มี ${accts.length} บัญชี — ต้องเลือก 1)</span></label>${acctSelHTML_(d.companyCode, d.vendor, d.vendorName, hit?hit.bankAccount:'', 'vacct-'+d.id, "onDocAcctChange_('"+d.id+"')", 300)}<input type="hidden" id="manualBankAccount-${d.id}" value="${e(hit?hit.bankAccount:'')}"><input type="hidden" id="manualBankName-${d.id}" value="${e(hit?(hit.bankName||''):'')}"></div>`;
+  }
   const v = findVendor_(d.companyCode, d.vendor, d.vendorName);
   const hasManual = d.manualBankAccount || d.manualBankName;
   if(!hasManual && v && (v.bankAccount || v.bankName)){
@@ -1628,9 +1894,31 @@ async function removeSapLine(docId, idx){
   await saveSapLinesToDoc(docId, lines);
 }
 function toggleSapLineDetailLocal(docId, idx){
-  const row = document.getElementById('sapline-detail-'+docId+'-'+idx);
-  if(!row) return;
-  row.style.display = (row.style.display === 'none' || !row.style.display) ? 'table-row' : 'none';
+  const ed = document.getElementById('sapline-edit-'+docId+'-'+idx), vw = document.getElementById('sapline-view-'+docId+'-'+idx);
+  if(!ed) return;
+  const open = ed.style.display === 'none' || !ed.style.display;
+  ed.style.display = open ? 'block' : 'none';
+  if(vw) vw.style.display = open ? 'none' : 'block';
+  if(!open) refreshSapLineView_(docId, idx);
+}
+// read-only digest of one SAP line (Text / FI Doc / Web Doc / Vendor / bank) shown under the line until the pencil is pressed
+function sapLineViewInner_(d, l){
+  const e = admEsc_, dash = '<span style="color:var(--ink-soft);opacity:.7;">-</span>';
+  const v = findVendor_(d.companyCode, l.vendor, l.vendorName);
+  const accts = vendorAccounts_(d.companyCode, l.vendor, l.vendorName);
+  const bk = lineBankOf_(d.companyCode, l, v);
+  let bankTxt;
+  if(accts.length>1 && !accts.some(a=>sameAcct_(a.bankAccount, l.bankAccount))) bankTxt = '<span style="color:var(--stamp-red);font-weight:600;">⚠ Vendor มี '+accts.length+' บัญชี — ยังไม่ได้เลือกบัญชี</span>';
+  else bankTxt = (bk.acct||bk.bank) ? '🏦 '+e(bk.bank||'-')+' · <span class="mono">'+e(bk.acct||'-')+'</span>' : dash;
+  const lab = t => '<span style="color:var(--ink-soft);font-size:11px;">'+t+'</span> ';
+  return '<div style="line-height:1.55;font-size:12.5px;word-break:break-word;"><div>'+lab('Text')+(l.text?e(l.text):dash)+'</div>'
+    +'<div>'+lab('FI Doc')+(l.fiDoc?'<span class="mono">'+e(l.fiDoc)+'</span>':dash)+' &nbsp;·&nbsp; '+lab('Web Doc No.')+(l.webDocNo?'<span class="mono">'+e(l.webDocNo)+'</span>':dash)+'</div>'
+    +'<div>'+lab('Vendor')+(l.vendor?'<b class="mono">'+e(l.vendor)+'</b> — '+e(l.vendorName||''):dash)+' &nbsp;·&nbsp; '+bankTxt+'</div></div>';
+}
+function refreshSapLineView_(docId, idx){
+  const doc = state.documents.find(d=>d.id===docId); if(!doc) return;
+  const l = parseSapLines(doc)[idx]; const box = document.getElementById('sapline-viewbody-'+docId+'-'+idx);
+  if(l && box) box.innerHTML = sapLineViewInner_(doc, l);
 }
 function onSapLineVendorInput(docId, idx){
   const el = document.getElementById('sapline-vendor-'+docId+'-'+idx);
@@ -1669,6 +1957,7 @@ function saveSapLineDetailsLocal(docId, idx){
   if(vendorNameDisplay) vendorNameDisplay.textContent = lines[idx].vendorName || '-';
 
   toggleSapLineDetailLocal(docId, idx); // close the panel
+  refreshSapLineAcct_(docId, idx);
   markSapLinesUnsaved(docId);
 }
 function applySapLineTaxCalcLocal(docId, idx, taxCode){
@@ -1802,8 +2091,7 @@ function uploadSapDataForDoc(e, id){
 /* ---- approval page (นักบัญชี / ผู้ตรวจสอบ): same 3 upload buttons as "ส่งเอกสาร (บัญชี)" — all go through the tick-to-confirm preview ---- */
 function sapUploadBtnsHTML_(id){
   const b = (title, label, fn) => `<label class="btn btn-sm btn-outline" style="cursor:pointer;margin:0;" title="${title}">${label}<input type="file" accept=".xlsx,.xls,.csv" style="display:none;" onchange="${fn}(event,'${id}')"></label>`;
-  return b('อัปโหลดไฟล์ Excel สรุปการจ่าย (แถวสีเหลือง = ยอดรวมรายเจ้าหนี้) สรุปเป็นรายเจ้าหนี้แล้วให้ติ๊กเลือกก่อนนำเข้า','⬆ อัปโหลด EXCEL สรุปรายเจ้าหนี้','uploadSapSummaryForDoc')
-       + b('อัปโหลดไฟล์ Export จาก SAP (Document Number / Account / Supplier Name / Tax Code / Text ...)','⬆ FROM SAP','uploadSapFromSapForDoc')
+  return b('อัปโหลดไฟล์ Export จาก SAP (Document Number / Account / Supplier Name / Tax Code / Text ...)','⬆ FROM SAP','uploadSapFromSapForDoc')
        + b('อัปโหลดไฟล์รายงาน Journal Voucher จาก EWF (มี Web Doc Number)','⬆ อัพโหลด EWF','uploadSapEwfForDoc');
 }
 function readSapWorkbookForDoc_(e, id, label, parseFn){
@@ -2659,7 +2947,7 @@ function sidebarHTML(){
   if(canDecideReg_()){ const pn = regPendingCount_(); nav.push(`<div class="nav-item ${state.view==='registrations'?'active':''}" onclick="goView('registrations')"><span class="dot"></span>คำขอลงทะเบียน${pendingBadgeHTML(pn)}</div>`); }
   if(canSeeVoucherReport()) nav.push(navItem('report-voucher','Report ใบสำคัญจ่าย'));
   if(canSeePaymentVoucherMenu()) nav.push(navItem('payment','Payment Voucher'));
-  if(canSeeDebt_()) nav.push(`<div class="nav-item ${state.view==='debt'?'active':''}" onclick="goView('debt')"><span class="dot"></span>ขออนุมัติชำระหนี้${debtSettings_().enabled?'':' <span style="font-size:10px;opacity:.7;">(ปิดอยู่)</span>'}${pendingBadgeHTML(debtCount_('รอเจ้าหน้าที่การเงิน'))}</div>`);
+  if(canSeeDebt_()) nav.push(`<div class="nav-item ${state.view==='debt'?'active':''}" onclick="goView('debt')"><span class="dot"></span>ขออนุมัติชำระหนี้${debtSettings_().enabled?'':' <span style="font-size:10px;opacity:.7;">(ปิดอยู่)</span>'}${pendingBadgeHTML(debtCount_('รอเจ้าหน้าที่การเงิน', true))}</div>`);
   if(canSeePayment()) nav.push(navItem('report-payment','Report Payment'));
   if(canSeePayment()) nav.push(navItem('report-receive','Report Receive'));
   if(isAdmin()){
@@ -2743,7 +3031,7 @@ function topbarHTML(){
     registrations:['คำขอลงทะเบียนใช้งาน','อนุมัติผู้ใช้ใหม่ของบริษัท พร้อมกำหนดสิทธิ์ (Role) — ตั้งเป็น Admin ไม่ได้'],
     profile:['โปรไฟล์ของฉัน','ข้อมูลส่วนตัว ลายเซ็น และรหัสผ่านของคุณ'],
     register:['ทะเบียนคุมเอกสาร','รายบรรทัด Document SAP — เลขที่จัดเก็บเอกสาร และติดตามใบกำกับภาษี/ใบเสร็จฉบับจริง (D7)'],
-    debt:['ขออนุมัติชำระหนี้','Payment เกินเกณฑ์ต่อ Vendor — การเงินกรอกข้อมูล ส่งเมลขออนุมัติผู้บริหาร และติดตามผล'],
+    debt:['ขออนุมัติชำระหนี้','Payment ต่อ Vendor แยกไม่เกิน/เกินเกณฑ์ — การเงินกรอกข้อมูล ส่งเมลขออนุมัติผู้บริหาร และติดตามผล'],
     'admin-debt':['Admin · ขออนุมัติชำระหนี้','เปิด/ปิดระบบ ตั้งค่าเกณฑ์ ทะเบียนผู้บริหาร และการส่งเมล'],
     'admin-notifications':['Admin · แจ้งเตือนทางอีเมล','ตั้งค่าการส่งอีเมลแจ้งเตือนนักบัญชี/ผู้ตรวจสอบ/ผู้อนุมัติ'],
   };
@@ -3589,7 +3877,6 @@ function submitApproveOwnHTML(){
       <div style="font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-soft);margin:16px 0 8px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <span>รายการ SAP แยกย่อย (Sub ID) <span style="font-weight:400;text-transform:none;color:var(--ink-soft);">— ถ้าเอกสารนี้ถูกตัดเป็นหลาย FI Doc</span></span>
         <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <label class="btn btn-sm btn-outline" style="cursor:pointer;margin:0;" title="อัปโหลดไฟล์ Excel สรุปการจ่าย (แถวสีเหลือง = ยอดรวมรายเจ้าหนี้) ระบบสรุปเป็น 1 บรรทัดต่อ Vendor แล้วให้ตรวจสอบก่อนนำเข้า">⬆ อัปโหลด Excel สรุปรายเจ้าหนี้<input type="file" accept=".xlsx,.xls" style="display:none;" onchange="uploadSaOwnExcel(event)"></label>
           <label class="btn btn-sm btn-outline" style="cursor:pointer;margin:0;" title="อัปโหลดไฟล์ Export จาก SAP (Document Number / Account / Supplier Name / Tax Code / Text ...) — คอลัมน์ Text จะไปกรอกช่อง Text">⬆ From SAP<input type="file" accept=".xlsx,.xls,.csv" style="display:none;" onchange="uploadSaOwnFromSap(event)"></label>
           <label class="btn btn-sm btn-outline" style="cursor:pointer;margin:0;" title="อัปโหลดไฟล์รายงาน Journal Voucher จาก EWF (มี Web Doc Number) — 1 FI Doc = 1 บรรทัด (1 Sub ID)">⬆ อัพโหลด EWF<input type="file" accept=".xlsx,.xls" style="display:none;" onchange="uploadSaOwnEwf(event)"></label>
           <button type="button" class="btn btn-sm btn-outline" onclick="addSaOwnSapLine()">+ เพิ่มรายการ SAP</button>
@@ -3654,7 +3941,11 @@ function onSaOwnVendorInput(){
     const v = findVendor_(currentFormCompany_(), el.value, vnE ? vnE.value : '');
     applyPayTypeFromVendor_('payType', v);
     updateSaOwnPayTypeFlags_();
-    bankBlock.innerHTML = (v && (v.bankAccount||v.bankName))
+    const _ac = vendorAccounts_(currentFormCompany_(), el.value.trim(), vnE ? vnE.value : '');
+    const _keep = (document.getElementById('saown-acct')||{}).value || '';
+    bankBlock.innerHTML = _ac.length>1
+      ? `<div style="font-size:12px;color:var(--stamp-red);margin-bottom:3px;">Vendor นี้มี ${_ac.length} บัญชี — เลือกบัญชีที่จะโอน</div>`+acctSelHTML_(currentFormCompany_(), el.value.trim(), vnE ? vnE.value : '', _keep, 'saown-acct', 'onSaOwnAcctChange_()', 300)
+      : (v && (v.bankAccount||v.bankName))
       ? `<span style="font-size:12px;color:var(--ink-soft);">เลขที่บัญชี: ${v.bankAccount||'-'} · ธนาคาร: ${v.bankName||'-'}</span>`
       : (el.value ? `<span style="font-size:11.5px;color:var(--stamp-red);">ไม่พบใน Vendor Master — สามารถกรอกเพิ่มเองได้ทีหลังจากหน้าอนุมัติเอกสาร</span>` : '');
   }
@@ -3751,7 +4042,7 @@ function saOwnSapLineRowHTML(l, i){
     <td><input type="text" class="sap-input" style="width:110px;" id="saownsap-fidoc-${i}" value="${l.fiDoc||''}" placeholder="FI Doc"></td>
     <td><input type="text" class="sap-input" style="width:140px;" id="saownsap-webdocno-${i}" value="${l.webDocNo||''}" placeholder="Web Doc No."></td>
     <td><input type="text" class="sap-input" style="width:170px;" id="saownsap-text-${i}" value="${(String(l.text||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'))}" placeholder="Text"></td>
-    <td><input type="text" class="sap-input" style="width:110px;" id="saownsap-vendor-${i}" list="saown-vendor-dl" value="${l.vendor||''}" oninput="onSaOwnSapLineVendorInput(${i})" placeholder="Vendor"></td>
+    <td><input type="text" class="sap-input" style="width:110px;" id="saownsap-vendor-${i}" list="saown-vendor-dl" value="${l.vendor||''}" data-acct="${admEsc_(l.bankAccount||'')}" data-bank="${admEsc_(l.bankName||'')}" oninput="onSaOwnSapLineVendorInput(${i})" placeholder="Vendor"><div id="saownsap-acct-${i}" style="margin-top:3px;">${acctSelHTML_(currentFormCompany_(), l.vendor, l.vendorName, l.bankAccount, 'saownsap-acctsel-'+i, 'onSaOwnLineAcctPick_('+i+')', 150)}</div></td>
     <td style="white-space:nowrap;"><input type="text" class="sap-input" style="width:132px;" id="saownsap-vendorname-${i}" value="${l.vendorName||''}" placeholder="Vendor Name" oninput="updateSaOwnPayTypeFlags_()"><b class="pt-flag" id="saownsap-ptflag-${i}" title="ประเภทการจ่ายตามธนาคารของ Vendor (1 = Direct / 2 = Media)" style="color:#A83A2C;margin-left:5px;font-size:13px;"></b></td>
     <td><input type="text" inputmode="decimal" class="sap-input" style="width:85px;text-align:right;" id="saownsap-vat-${i}" value="${money(l.vat)}" placeholder="0.00" onfocus="this.value=unformatMoney(this.value)" onblur="saOwnSapLineAmtBlur(${i})"></td>
     <td><input type="text" inputmode="decimal" class="sap-input" style="width:85px;text-align:right;" id="saownsap-wht-${i}" value="${money(l.wht)}" placeholder="0.00" onfocus="this.value=unformatMoney(this.value)" onblur="saOwnSapLineAmtBlur(${i})"><select class="sap-input" id="saownsap-whtrate-${i}" style="width:85px;font-size:11px;margin-top:3px;" title="เลือก Rate WHT" onchange="applySaOwnSapLineWhtRate(${i},this.value)">${whtRateOptionsHTML_(l.base,l.wht)}</select></td>
@@ -3836,6 +4127,8 @@ function gatherSaOwnSapLinesFromDOM(){
       text: (get('text')||'').trim(),
       vendor: (get('vendor')||'').trim(),
       vendorName: (get('vendorname')||'').trim(),
+      bankAccount: ((document.getElementById('saownsap-vendor-'+i)||{dataset:{}}).dataset.acct||''),
+      bankName: ((document.getElementById('saownsap-vendor-'+i)||{dataset:{}}).dataset.bank||''),
       taxCode: get('tax')||'',
       vat: parseFloat(unformatMoney(get('vat')))||0,
       wht: parseFloat(unformatMoney(get('wht')))||0,
@@ -4024,6 +4317,8 @@ function onSaOwnSapLineVendorInput(idx){
     const nameEl = document.getElementById('saownsap-vendorname-'+idx);
     if(nameEl) nameEl.value = match.vendorName;
   }
+  if(!VCO.picking){ el.dataset.acct = ''; el.dataset.bank = ''; }
+  saOwnLineAcctUI_(idx);
   updateSaOwnPayTypeFlags_();
 }
 function recomputeSaOwnSapTotalsLive(){
@@ -4743,6 +5038,7 @@ async function submitApproveOwn(e){
   if(!vendorVal) missing.push('Vendor');
   if(!vendorNameVal) missing.push('Vendor Name');
   if(!payTypeVal) missing.push('ประเภทการจ่าย');
+  { const _ol = state.saOwnSapLines && state.saOwnSapLines.length ? gatherSaOwnSapLinesFromDOM() : []; saOwnAcctMissing_(_ol.length>=2 ? _ol : null).forEach(t=>missing.push(t)); }
   if(missing.length){ showToast('กรุณากรอกให้ครบก่อนส่ง: '+missing.join(', ')); return; }
   {
     const amtIssues = saOwnAmountIssues_();
@@ -4826,6 +5122,7 @@ async function submitApproveOwn(e){
   // if the accountant split this into multiple SAP sub-lines, fold the split + its aggregate
   // totals into the same patch — mirrors saveSapLinesToDoc()'s >=2-lines branch, just done in
   // one go alongside the self-approval instead of as a separate save afterwards.
+  { const _as = document.getElementById('saown-acct'); if(_as && _as.value){ patch.manualBankAccount = _as.value; patch.manualBankName = _as.selectedOptions[0] ? (_as.selectedOptions[0].dataset.bank||'') : ''; } }
   const saOwnLines = gatherSaOwnSapLinesFromDOM();
   if(saOwnLines.length >= 2){
     saOwnLines.forEach((l,i)=>{ l.subId = ''; }); // server fills <docId>-1, -2 ... once it has issued the ID
@@ -5344,9 +5641,10 @@ function accountingApprovalHTML(mode){
           }
           const editKey = d.id+'-'+i;
           const detailRow = `
-        <tr style="background:#fff;display:none;" id="sapline-detail-${d.id}-${i}" data-sapline-detail="1">
-          <td colspan="14" style="padding:10px 14px;">
-            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
+        <tr style="background:#fff;" id="sapline-detail-${d.id}-${i}" data-sapline-detail="1">
+          <td colspan="14" style="padding:8px 14px 10px 44px;">
+            <div id="sapline-view-${d.id}-${i}"><div id="sapline-viewbody-${d.id}-${i}">${sapLineViewInner_(d, l)}</div></div>
+            <div id="sapline-edit-${d.id}-${i}" style="display:none;"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
               <div class="sap-wrap"><label>FI Doc Number</label><input class="sap-input" id="sapline-fidoc-${d.id}-${i}" type="text" value="${l.fiDoc||''}" style="width:140px;"></div>
               <div class="sap-wrap"><label>Web Doc No. <span style="font-weight:400;text-transform:none;color:var(--ink-soft);">(ไม่บังคับ)</span></label><input class="sap-input" id="sapline-webdocno-${d.id}-${i}" type="text" value="${l.webDocNo||''}" style="width:150px;"></div>
               <div class="sap-wrap"><label>Text <span style="font-weight:400;text-transform:none;color:var(--ink-soft);">(ไม่บังคับ)</span></label><input class="sap-input" id="sapline-text-${d.id}-${i}" type="text" value="${(String(l.text||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'))}" style="width:190px;"></div>
@@ -5360,7 +5658,7 @@ function accountingApprovalHTML(mode){
               <div class="sap-wrap"><label>ธนาคาร</label><input class="sap-input" id="sapline-bankname-${d.id}-${i}" type="text" value="${String(l.bankName||'').replace(/"/g,'&quot;')}" placeholder="${(function(){ const v = findVendor_(d.companyCode, l.vendor, l.vendorName); return v && v.bankName ? 'ใน Master: '+v.bankName : 'ชื่อธนาคาร'; })()}" style="width:150px;"></div>
               <button class="btn btn-sm btn-approve" onclick="saveSapLineDetailsLocal('${d.id}',${i})">✓ ยืนยัน (ยังไม่บันทึกขึ้นระบบ)</button>
               <button class="btn btn-sm btn-outline" onclick="toggleSapLineDetailLocal('${d.id}',${i})">ปิด</button>
-            </div>
+            </div></div>
           </td>
         </tr>`;
           return `
@@ -5371,7 +5669,7 @@ function accountingApprovalHTML(mode){
           <td class="sap-cell" id="sapline-fidoc-display-${d.id}-${i}">${l.fiDoc||'-'}${l.webDocNo?`<div style="font-size:10.5px;color:var(--ink-soft);font-weight:400;">${l.webDocNo}</div>`:''}</td>
           <td></td>
           <td></td>
-          <td>${l.vendor||'-'}</td>
+          <td><span id="sapline-vendorcode-${d.id}-${i}">${l.vendor||'-'}</span><div id="sapline-acct-${d.id}-${i}" style="margin-top:3px;">${acctSelHTML_(d.companyCode, l.vendor, l.vendorName, l.bankAccount, 'sapline-acctsel-'+d.id+'-'+i, "onSapLineAcctPick_('"+d.id+"',"+i+")", 175)}</div></td>
           <td><select id="sapline-pay-${d.id}-${i}" title="ประเภทการจ่ายของบรรทัดนี้ — ถ้าในเอกสารมีหลายประเภท ระบบจะแยก ID ให้ตอนกดส่งงาน" style="width:112px;font-size:11px;${linePayDefault_(d,l)?'':'border-color:var(--stamp-red);'}"><option value="">— ประเภทการจ่าย —</option>${PAY_TYPES.map(t=>`<option value="${t[0]}" ${linePayDefault_(d,l)===t[0]?'selected':''}>${t[1]}</option>`).join('')}</select></td>
           <td>${sapLineAmtInput(d.id,i,'vat',l.vat)}</td>
           <td>${sapLineAmtInput(d.id,i,'wht',l.wht)}<select id="sapline-whtrate-${d.id}-${i}" title="เลือก Rate WHT — ระบบคิด Base x Rate ใส่ WHT ให้" style="width:95px;font-size:11px;margin-top:4px;" onchange="applySapLineWhtRate('${d.id}',${i},this.value)">${whtRateOptionsHTML_(l.base,l.wht)}</select><div id="sapline-wht-hint-${d.id}-${i}">${whtPercentHTML(l.base,l.wht)}</div></td>
@@ -5779,7 +6077,7 @@ function openApprovalReport(id, draft, opts){
             rows = lines.map(l=>{
               const vRec = findVendor_(d.companyCode, l.vendor, l.vendorName);
               return {key:String(l.subId||d.id), id:displayId(l.subId||d.id), sap:l.fiDoc, web:l.webDocNo||d.webDocNo, text:l.text||'', vendor:l.vendor, vname:l.vendorName,
-                      acct:(vRec&&vRec.bankAccount)||l.bankAccount, bank:(vRec&&vRec.bankName)||l.bankName, vat:num(l.vat), wht:num(l.wht), base:num(l.base), net:num(l.net), payType:l.payType};
+                      acct:lineBankOf_(d.companyCode,l,vRec).acct, bank:lineBankOf_(d.companyCode,l,vRec).bank, vat:num(l.vat), wht:num(l.wht), base:num(l.base), net:num(l.net), payType:l.payType};
             });
           } else {
             rows = [{key:String(d.id), id:displayId(d.id), sap:d.docSAP, web:d.webDocNo, text:d.sapText||'', vendor:d.vendor, vname:d.vendorName,
@@ -5959,7 +6257,7 @@ function aiVendorRows_(d){
   const num = v => parseFloat(v)||0, r2 = n => Math.round(n*100)/100;
   const ls = parseSapLines(d);
   const rows = ls.length>1 ? ls.map((l,i)=>{ const vr = findVendor_(d.companyCode, l.vendor, l.vendorName);
-      return { sid:displayId(l.subId||(d.id+'-'+(i+1))), vendor:l.vendor||'', vname:l.vendorName||'', acct:(vr&&vr.bankAccount)||l.bankAccount||'', bank:(vr&&vr.bankName)||l.bankName||'', base:num(l.base), vat:num(l.vat), wht:num(l.wht), net:num(l.net), text:String(l.text||'') }; })
+      return { sid:displayId(l.subId||(d.id+'-'+(i+1))), vendor:l.vendor||'', vname:l.vendorName||'', acct:lineBankOf_(d.companyCode,l,vr).acct, bank:lineBankOf_(d.companyCode,l,vr).bank, base:num(l.base), vat:num(l.vat), wht:num(l.wht), net:num(l.net), text:String(l.text||'') }; })
     : [{ vendor:d.vendor||'', vname:d.vendorName||'', acct:vendorBankAccountFor(d)||'', bank:vendorBankNameFor(d)||'', base:num(d.baseAmount), vat:num(d.vatAmount), wht:num(d.whtAmount), net:num(d.netAmount), text:'' }];
   const order = [], groups = {};
   rows.forEach(r=>{ const k = vendorGroupKey_({vendor:r.vendor, vname:r.vname}); if(!groups[k]){ groups[k]=[]; order.push(k); } groups[k].push(r); });
@@ -6232,7 +6530,7 @@ function aiReportBlockHTML_(d, recIn, edit){
     const nt = (warn && edit)
       ? `<div class="aiui" style="margin-top:3px;"><input data-dn="${i}" type="text" maxlength="120" value="${e(r.hn||'')}" placeholder="หมายเหตุของผู้ตรวจ" style="width:100%;font-size:11px;"></div><div class="aiprn n" style="color:#444;">${r.hn?'ผู้ตรวจ: '+e(r.hn):''}</div>`
       : (r.hn ? '<div style="color:#444;">ผู้ตรวจ: '+e(r.hn)+'</div>' : '');
-    return `<tr${warn?` data-warn="1" data-i="${i}" data-c="${e(r.c)}" data-h="${h}"`:''}><td>${e(r.c)}${warn?`<div class="aiui"><a class="aigo" data-go="${e(r.c)}">↑ ดูในใบสรุป</a></div>`:''}</td><td>${e(r.n)}</td><td class="n">${r.a==null?'-':aiMoney_(r.a)}</td><td class="n">${r.f==null?'-':aiMoney_(r.f)}</td><td>${e(r.d||'-')}${(r.fl||r.bs)?'<div style="color:#666;font-size:9px;margin-top:2px;">'+(r.fl?'ไฟล์: '+e(r.fl):'')+(r.bs?' · จับคู่ด้วย '+e(r.bs):'')+(r.cf?' ('+e(r.cf)+')':'')+'</div>':''}</td><td style="font-weight:700;color:${r.s==='OK'?'#0a7a2f':'#b45309'};"><span style="white-space:nowrap;">${aiStatLabel_(r.s)}</span>${st}</td><td>${e(r.w||'').replace(/\n/g,'<br>')}${r.dt?'<details class="aiui" style="margin-top:3px;"><summary style="cursor:pointer;color:#555;font-size:10px;">ดูรายละเอียดตัวเลข</summary><div style="color:#333;font-size:10px;line-height:1.5;margin-top:2px;">'+e(r.dt).replace(/\n/g,'<br>')+'</div></details>':''}${nt}</td></tr>`;
+    return `<tr${warn?` data-warn="1" data-i="${i}" data-c="${e(r.c)}" data-h="${h}"`:''}><td>${e(r.c)}${warn?`<div class="aiui"><a class="aigo" data-go="${e(r.c)}">↑ ดูในใบสรุป</a></div>`:''}</td><td>${e(r.n)}</td><td class="n">${r.a==null?'-':aiMoney_(r.a)}</td><td class="n">${r.f==null?'-':aiMoney_(r.f)}</td><td>${e(r.d||'-')}${(r.fl||r.bs)?'<div style="color:#666;font-size:9px;margin-top:2px;">'+(r.fl?'ไฟล์: '+e(r.fl):'')+(r.bs?' · จับคู่ด้วย '+e(r.bs):'')+(r.cf?' ('+e(r.cf)+')':'')+'</div>':''}</td><td style="font-weight:700;color:${r.s==='OK'?'#0a7a2f':'#b45309'};"><span style="white-space:nowrap;">${aiStatLabel_(r.s)}</span>${st}</td><td>${e(r.w||'').replace(/\n/g,'<br>')}${r.dt?'<details class="aiui" open style="margin-top:3px;"><summary style="cursor:pointer;color:#555;font-size:10px;">ดูรายละเอียดตัวเลข</summary><div style="color:#333;font-size:10px;line-height:1.5;margin-top:2px;">'+e(r.dt).replace(/\n/g,'<br>')+'</div></details>':''}${nt}</td></tr>`;
   }).join('');
   const note = String(a.note||'').trim();
   const img = (a.img && /^data:image\/(jpeg|png);base64,/.test(a.img)) ? a.img : (a.imgUrl && /^https:\/\//.test(a.imgUrl) ? a.imgUrl : '');
@@ -7510,6 +7808,7 @@ async function processStage(id, decision){
     if(!vendorVal) missing.push('Vendor');
     if(!vendorNameVal) missing.push('Vendor Name');
     if(!payTypeEl) missing.push(payMissTxt_(id));
+    acctMissing_(id).forEach(t=>missing.push(t));
     if(missing.length){ showToast('กรุณากรอกให้ครบก่อนส่งต่อผู้ตรวจสอบ: '+missing.join(', ')); return; }
   }
 
@@ -7642,6 +7941,7 @@ async function skipReviewerStage(id){
   if(!vendorVal) missing.push('Vendor');
   if(!vendorNameVal) missing.push('Vendor Name');
   if(!payTypeEl) missing.push(payMissTxt_(id));
+  acctMissing_(id).forEach(t=>missing.push(t));
   if(missing.length){ showToast('กรุณากรอกให้ครบก่อนส่งต่อ: '+missing.join(', ')); return; }
 
   // ข้ามขั้นผู้ตรวจสอบเป็นเรื่องผิดปกติของ Flow ปกติ — ต้องมีเหตุผลกำกับไว้เสมอเพื่อการตรวจสอบย้อนหลัง
@@ -7701,6 +8001,7 @@ async function resubmitFromStage(id){
     if(!vendorVal) missing.push('Vendor');
     if(!vendorNameVal) missing.push('Vendor Name');
     if(!payTypeEl) missing.push(payMissTxt_(id));
+    acctMissing_(id).forEach(t=>missing.push(t));
     if(missing.length){ showToast('กรุณากรอกให้ครบก่อนส่งต่อผู้ตรวจสอบ: '+missing.join(', ')); return; }
   }
 
@@ -8219,8 +8520,8 @@ function paymentHTML(){
           <td>${l.vendor||'-'}</td>
           <td>${l.vendorName||'-'}</td>
           <td>${payTypeLabel(d.payType)}</td>
-          <td class="mono">${(vRec&&vRec.bankAccount)||l.bankAccount||'-'}</td>
-          <td>${(vRec&&vRec.bankName)||l.bankName||'-'}</td>
+          <td class="mono">${lineBankOf_(d.companyCode,l,vRec).acct||'-'}</td>
+          <td>${lineBankOf_(d.companyCode,l,vRec).bank||'-'}</td>
           <td style="text-align:right;">${money2(l.vat)}</td>
           <td style="text-align:right;">${money2(l.wht)}</td>
           <td style="text-align:right;">${money2(l.base)}</td>
@@ -8641,7 +8942,7 @@ async function exportVoucherReportToExcel(){
     if(lines.length>1){
       lines.forEach(l=>{
         const vRec = findVendor_(d.companyCode, l.vendor, l.vendorName);
-        lineRows.push([d.id, docTypeInfo(d.docType).label, d.docName, l.fiDoc||'-', d.webDocNo||'-', l.vendor||'-', l.vendorName||'-', payTypeLabel(d.payType), (vRec&&vRec.bankAccount)||l.bankAccount||'-', (vRec&&vRec.bankName)||l.bankName||'-', l.vat||0, l.wht||0, l.base||0, l.net||0]);
+        lineRows.push([d.id, docTypeInfo(d.docType).label, d.docName, l.fiDoc||'-', d.webDocNo||'-', l.vendor||'-', l.vendorName||'-', payTypeLabel(d.payType), lineBankOf_(d.companyCode,l,vRec).acct||'-', (vRec&&vRec.bankName)||l.bankName||'-', l.vat||0, l.wht||0, l.base||0, l.net||0]);
       });
     } else {
       const bankAcct = vendorBankAccountFor(d), bankName = vendorBankNameFor(d);
@@ -8797,7 +9098,7 @@ function generateVoucherSummary(){
       lines.forEach(l=>{
         const vRec = findVendor_(d.companyCode, l.vendor, l.vendorName);
         recs.push({ id:displayId(l.subId||d.id), type:docTypeInfo(d.docType).label, name:d.docName||'-', sap:l.fiDoc, web:d.webDocNo, text:l.text||'', po:poNoOf_(d), vendor:l.vendor, vname:l.vendorName,
-          pay:payTypeLabel(l.payType||d.payType), acct:(vRec&&vRec.bankAccount)||l.bankAccount, bank:(vRec&&vRec.bankName)||l.bankName, vat:num(l.vat), wht:num(l.wht), base:num(l.base), net:num(l.net) });
+          pay:payTypeLabel(l.payType||d.payType), acct:lineBankOf_(d.companyCode,l,vRec).acct, bank:lineBankOf_(d.companyCode,l,vRec).bank, vat:num(l.vat), wht:num(l.wht), base:num(l.base), net:num(l.net) });
       });
     } else {
       recs.push({ id:displayId(d.id), type:docTypeInfo(d.docType).label, name:d.docName||'-', sap:d.docSAP, web:d.webDocNo, text:d.sapText||'', po:poNoOf_(d), vendor:d.vendor, vname:d.vendorName,
@@ -9370,8 +9671,8 @@ function openPaymentReport(docPayment, co){
           <td>${l.fiDoc||'-'}</td>
           <td>${l.vendor||'-'}</td>
           <td>${l.vendorName||'-'}</td>
-          <td>${(vRec&&vRec.bankAccount)||l.bankAccount||'-'}</td>
-          <td>${(vRec&&vRec.bankName)||l.bankName||'-'}</td>
+          <td>${lineBankOf_(d.companyCode,l,vRec).acct||'-'}</td>
+          <td>${lineBankOf_(d.companyCode,l,vRec).bank||'-'}</td>
           <td>${d.createdBy||'-'}</td>
           <td style="text-align:right;">${money(num(l.base))}</td>
           <td style="text-align:right;">${money(num(l.vat))}</td>
@@ -10090,11 +10391,11 @@ function adminVendorsHTML(){
       <td class="mono" style="font-weight:700;">${v.companyCode || '<span style="color:var(--gold);font-weight:400;" title="ยังไม่ระบุ Com — ใช้ได้ทุกบริษัทชั่วคราว">(ว่าง)</span>'}</td>
       <td class="mono">${v.vendorCode}</td>
       <td>${v.vendorName||'-'}</td>
-      <td>${v.bankAccount||'-'}</td>
+      <td>${v.bankAccount||'-'}${(()=>{ const n = state.vendors.filter(x=>String(x.companyCode)===String(v.companyCode)&&String(x.vendorCode)===String(v.vendorCode)&&(x.bankAccount||x.bankName)).length; return n>1 ? ' <span class="badge" style="background:var(--gold,#C9A227);color:#fff;font-size:10.5px;padding:1px 6px;border-radius:8px;" title="Vendor นี้มีหลายบัญชี — ผู้ใช้ต้องเลือกบัญชีตอนอนุมัติ">'+n+' บัญชี</span>' : ''; })()}</td>
       <td>${v.bankName||'-'}</td>
       <td>${v.createdBy||'-'}</td>
       <td>${v.createdDate||'-'}</td>
-      <td><button class="btn btn-sm btn-reject" onclick="deleteVendor('${v.companyCode||''}','${v.vendorCode}')">ลบ</button></td>
+      <td style="white-space:nowrap;"><button class="btn btn-sm btn-outline" title="เพิ่มบัญชีธนาคารอีก 1 บัญชีให้ Vendor นี้" onclick="vendorAddAcctDlg_(decodeURIComponent('${encodeURIComponent(v.companyCode||'')}'),decodeURIComponent('${encodeURIComponent(v.vendorCode)}'),decodeURIComponent('${encodeURIComponent(v.vendorName||'')}'),()=>render())">＋ บัญชี</button> <button class="btn btn-sm btn-reject" onclick="deleteVendor(decodeURIComponent('${encodeURIComponent(v.companyCode||'')}'),decodeURIComponent('${encodeURIComponent(v.vendorCode)}'),decodeURIComponent('${encodeURIComponent(v.bankAccount||'')}'))">ลบ</button></td>
     </tr>`).join('') || `<tr class="empty-row"><td colspan="8">ยังไม่มี Vendor ในระบบ</td></tr>`;
 
   return `
@@ -10145,10 +10446,11 @@ async function addVendor(e){
   if(!companyCode){ showToast('กรุณาเลือก Com'); return; }
   const bankAccount = f.get('bankAccount').trim();
   const bankName = f.get('bankName').trim();
-  if(state.vendors.some(v=>String(v.companyCode)===companyCode && String(v.vendorCode).toLowerCase()===vendorCode.toLowerCase())){
-    showToast('มีรหัส Vendor นี้ใน Com '+companyCode+' อยู่แล้ว — บันทึกนี้จะอัปเดตข้อมูลเดิมทับ');
-  }
-  const res = await apiCall('saveVendor', { companyCode, vendorCode, vendorName, bankAccount, bankName, createdBy: fullName(state.user) });
+  const sameV = state.vendors.filter(v=>String(v.companyCode)===companyCode && String(v.vendorCode).toLowerCase()===vendorCode.toLowerCase());
+  // existing vendor + a new account number = one more bank account for that vendor (not an overwrite)
+  const addAccount = !!(sameV.length && bankAccount && !sameV.some(v=>sameAcct_(v.bankAccount, bankAccount)));
+  if(sameV.length) showToast(addAccount ? 'Vendor นี้มีอยู่แล้ว — เพิ่มเป็นบัญชีธนาคารอีกบัญชีหนึ่ง' : 'มีรหัส Vendor นี้ใน Com '+companyCode+' อยู่แล้ว — บันทึกนี้จะอัปเดตข้อมูลเดิมทับ');
+  const res = await apiCall('saveVendor', { companyCode, vendorCode, vendorName, bankAccount, bankName, addAccount, createdBy: fullName(state.user) });
   if(!res.success){ showToast('บันทึก Vendor ไม่สำเร็จ ลองใหม่อีกครั้ง'); return; }
   showToast('บันทึก Vendor เรียบร้อย');
   e.target.reset();
@@ -10173,8 +10475,9 @@ async function reloadVendors(){
   showToast('โหลด Vendor ใหม่ทั้งหมดเรียบร้อย ('+state.vendors.length+' รายการ, '+((performance.now()-t0)/1000).toFixed(1)+' วินาที)');
   render();
 }
-async function deleteVendor(companyCode, vendorCode){
-  const res = await apiCall('deleteVendor', { companyCode, vendorCode });
+async function deleteVendor(companyCode, vendorCode, bankAccount){
+  const multi = state.vendors.filter(v=>String(v.companyCode)===String(companyCode)&&String(v.vendorCode)===String(vendorCode)).length>1;
+  const res = await apiCall('deleteVendor', multi ? { companyCode, vendorCode, bankAccount: bankAccount||'' } : { companyCode, vendorCode });
   if(!res.success){ showToast('ลบ Vendor ไม่สำเร็จ'); return; }
   showToast('ลบ Vendor แล้ว');
   await refreshData({fullVendors:true});
@@ -10661,29 +10964,69 @@ async function deletePaymentMapping(id){
 }
 
 /* ============================= DEBT PAYMENT APPROVAL (ขออนุมัติชำระหนี้ — Vendor net > threshold) ============================= */
-const DEBT_DEFAULTS_ = { enabled:false, threshold:5000000, scbLink:'https://www.scbbusinessnet.com/s1gcb/logon/sbuser', senderName:'Fin_Fac_Sugar', appUrl:'', mailLive:false, holidays:[] };
+const DEBT_DEFAULTS_ = { enabled:false, threshold:5000000, scbLink:'https://www.scbbusinessnet.com/s1gcb/logon/sbuser', senderName:'Fin_Fac_Sugar', appUrl:'', mailLive:false, holidays:[], groupMail:'', manualRecheck:'over' };
 const DEBT_STATUS_ = { todo:'รอเจ้าหน้าที่การเงิน', ready:'พร้อมส่งเมล', wait:'รอผู้บริหารอนุมัติ', ok:'อนุมัติแล้ว', rej:'ไม่อนุมัติ', skip:'ไม่ส่งอนุมัติ' };
 const DEBT_SKIP_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></svg>';
+const DEBT_WIN_DEFAULT_ = { 0:{send:false,add:0}, 1:{send:true,add:3}, 2:{send:true,add:6}, 3:{send:true,add:2}, 4:{send:true,add:4}, 5:{send:true,add:5}, 6:{send:false,add:0} };
+// mail-round settings, one set per group: 'over' (Payment over the threshold) and 'cane' (Payment Cane)
+const DEBT_CANE_SUBJ_ = 'MPG จ่ายค่าอ้อย ปี {ปีการผลิต}_Value Date {วันที่รอบ} จำนวนเงิน {ยอดรวม} ล้านบาท';
+const DEBT_CANE_INTRO_ = 'กลุ่มธุรกิจน้ำตาล ขออนุมัติรายการโอนเงินเพื่อ จ่ายค่าอ้อย ปี {ปีการผลิต} จำนวนเงิน {ยอดรวมบาท} บาท ตามรายละเอียดประกอบเอกสารแนบ ดังนี้';
+const DEBT_MON_TH_ = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
+function debtBandCfg_(b){
+  const s = debtSettings_(), k = b==='cane' ? 'cane' : 'over', o = (s.bands && s.bands[k]) || {};
+  const days = {}; for(let i=0;i<7;i++){ const d = (o.days||{})[i] || {}; days[i] = { send: d.send!=null ? (d.send===true||d.send==='true') : DEBT_WIN_DEFAULT_[i].send, add: d.add!=null && d.add!=='' ? Math.max(0, Number(d.add)||0) : DEBT_WIN_DEFAULT_[i].add }; }
+  const cal = {}; if(k==='cane' && o.calendar && typeof o.calendar==='object') Object.keys(o.calendar).forEach(d=>{ const v = o.calendar[d]||{}; cal[d] = { times:String(v.times||'').trim(), note:String(v.note||'') }; });
+  return { calendar:cal, year:o.year!=null ? String(o.year) : '', subject:o.subject!=null && String(o.subject).trim() ? String(o.subject) : DEBT_CANE_SUBJ_, intro:o.intro!=null && String(o.intro).trim() ? String(o.intro) : DEBT_CANE_INTRO_,
+    times: o.times!=null ? String(o.times) : '09:00, 13:00', days,
+    groupMail: o.groupMail!=null ? String(o.groupMail) : (k==='over' ? (s.groupMail||'') : ''),
+    holidays: Array.isArray(o.holidays) ? o.holidays.map(String) : (k==='over' ? s.holidays : []) };
+}
 function debtSettings_(){
   let o = {}; try{ o = JSON.parse((state.appSettings||{}).debtSettings||'{}') || {}; }catch(e){}
   const r = Object.assign({}, DEBT_DEFAULTS_, o);
   r.enabled = (r.enabled===true || r.enabled==='true'); r.mailLive = (r.mailLive===true || r.mailLive==='true');
   r.threshold = Number(r.threshold) || 5000000;
+  if(!['over','both','none'].includes(r.manualRecheck)) r.manualRecheck = 'over';
   r.holidays = Array.isArray(r.holidays) ? r.holidays.map(String) : [];
   return r;
 }
+// CC list of one mail: the executive's secretary CCs, plus (only when a row is over the threshold) the notification group mail
+function debtMailList_(t){ return String(t||'').split(/[;,\s]+/).map(x=>x.trim()).filter(Boolean); }
+function debtCc_(ex, rows){
+  const list = debtMailList_(ex.ccEmails);
+  debtMailList_(debtGroupMailFor_(rows)).forEach(x=>list.push(x));
+  const seen = {}; seen[String(ex.email||'').toLowerCase()] = true;
+  return list.filter(x=>{ const k = x.toLowerCase(); if(seen[k]) return false; seen[k] = true; return true; }).join(',');
+}
+function debtGroupMailFor_(rows){
+  const bs = (rows||[]).map(debtBandOf_), out = [];
+  if(bs.includes('cane')) out.push(debtBandCfg_('cane').groupMail);
+  if(bs.includes('over')) out.push(debtBandCfg_('over').groupMail);
+  return out.join(',');
+}
+function debtReplyTo_(rows){ return debtMailList_(debtGroupMailFor_(rows)).join(','); }
 function debtExecs_(){ try{ const a = JSON.parse((state.appSettings||{}).debtExecutives||'[]'); return Array.isArray(a) ? a : []; }catch(e){ return []; } }
 function debtExecById_(id){ return debtExecs_().find(e=>String(e.id)===String(id)) || null; }
 function debtFinanceRole_(){ return ['เจ้าหน้าที่การเงิน','หัวหน้าแผนกการเงิน','ผู้อนุมัติการเงิน'].includes(state.user && state.user.role); }
 function canSeeDebt_(){ if(!state.user) return false; return isAdmin() || (debtSettings_().enabled && debtFinanceRole_()); }
 function canEditDebt_(){ return !!state.user && (isAdmin() || state.user.role==='เจ้าหน้าที่การเงิน'); }
 function normDebt_(r){ const o = Object.assign({}, r); fixFlippedDates_(o); ['companyCode','payerAccountNo','payeeAccount','corpId','transactionId','approver1','approver2'].forEach(k=>{ o[k] = (o[k]==null) ? '' : String(o[k]); }); return o; }
-function debtMine_(){
+// Payment band: not over / over the threshold (Vendor net per Payment batch) — the page has a switch for it
+function debtBandOf_(r){ return r.kind==='cane' ? 'cane' : ((parseFloat(r.amount)||0) > debtSettings_().threshold ? 'over' : 'under'); }
+function debtBand_(){ return state.debtBand==='under' ? 'under' : state.debtBand==='cane' ? 'cane' : 'over'; }
+function debtScope_(){ return (!isAdmin() && state.user && state.user.companyCodes && state.user.companyCodes.length) ? state.user.companyCodes.map(String) : null; }
+// can this user edit THIS request? (finance role, and the request belongs to one of the user's own companies)
+function canEditDebtRow_(r){ if(!canEditDebt_()) return false; const sc = debtScope_(); return !sc || sc.includes(String(r.companyCode)); }
+// crossCo = the "พร้อมส่งเมล" overview: requests over the threshold are visible for every company (view only outside own companies)
+function debtMine_(allBands, crossCo){
   const co = state.debtCompany || 'all';
-  const scoped = (!isAdmin() && state.user.companyCodes && state.user.companyCodes.length) ? state.user.companyCodes.map(String) : null;
-  return (state.debtApprovals||[]).filter(r=>(!scoped || scoped.includes(String(r.companyCode))) && (co==='all' || String(r.companyCode)===String(co)));
+  const scoped = debtScope_();
+  const band = debtBand_();
+  return (state.debtApprovals||[]).filter(r=>(!scoped || (crossCo && debtBandOf_(r)!=='under') || scoped.includes(String(r.companyCode))) && (co==='all' || String(r.companyCode)===String(co)) && (allBands || debtBandOf_(r)===band));
 }
-function debtCount_(st){ return debtMine_().filter(r=>r.status===st).length; }
+function debtCount_(st, allBands){ return debtMine_(allBands).filter(r=>r.status===st).length; }
+function debtThLabel_(t){ t = Number(t)||0; return t>=1e6 && t%1e5===0 ? (t/1e6).toLocaleString('en-US',{maximumFractionDigits:1})+' ลบ.' : formatMoney(t)+' บาท'; }
+function setDebtBand(b){ state.debtBand = b==='under' ? 'under' : b==='cane' ? 'cane' : 'over'; state.debtExpanded = null; render(); }
 /* ---- dates / send rule (Due → send day, weekends and listed holidays: no mail) ---- */
 function debtDate_(s){
   const iso = String(s||'').match(/^(\d{4})-(\d{2})-(\d{2})T/); if(iso){ const t = new Date(s); if(!isNaN(t.getTime())) return new Date(t.getFullYear(), t.getMonth(), t.getDate()); }
@@ -10693,17 +11036,28 @@ function debtShow_(v){ if(v===''||v==null) return '-'; const d = debtDate_(v); r
 function debtFmt_(d){ return d ? ('0'+d.getDate()).slice(-2)+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+(d.getFullYear()+543) : '-'; }
 function debtYmd_(d){ return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2); }
 const DEBT_DOW_TH_ = ['อาทิตย์','จันทร์','อังคาร','พุธ','พฤหัสบดี','ศุกร์','เสาร์'];
-function debtSendWindow_(today){
+// Payment Cane: rounds come from the calendar (Admin ▸ ขออนุมัติชำระหนี้) — nothing is filtered by Due
+function debtCaneYear_(cfg){ if(cfg && cfg.year && cfg.year.trim()) return cfg.year.trim(); const n = new Date(), y = n.getFullYear()+543; return n.getMonth()>=6 ? y+'/'+String((y+1)%100).padStart(2,'0') : (y-1)+'/'+String(y%100).padStart(2,'0'); }
+function debtCaneFill_(tpl, v){ return String(tpl||'').replace(/\{([^}]+)\}/g, (m,k)=>v[k]!=null ? v[k] : m); }
+function debtCaneWindow_(today){
+  const cal = debtBandCfg_('cane').calendar, t0 = debtYmd_(today), ds = Object.keys(cal).sort();
+  const lbl = d => debtFmt_(debtDate_(d.slice(8,10)+'-'+d.slice(5,7)+'-'+(+d.slice(0,4)+543)))+' เวลา '+(cal[d].times||'-')+(cal[d].note?' ('+cal[d].note+')':'');
+  if(cal[t0]) return { send:true, until:null, reason:'วันนี้เป็นรอบจ่าย: '+lbl(t0) };
+  const nx = ds.find(d=>d>t0);
+  return { send:true, until:null, reason: nx ? 'รอบจ่ายถัดไป: '+lbl(nx) : 'ยังไม่ได้ตั้งรอบจ่ายในปฏิทิน (Admin ▸ ขออนุมัติชำระหนี้ ▸ Payment Cane)' };
+}
+function debtSendWindow_(today, cfg){
+  cfg = cfg || debtBandCfg_('over');
   const dow = today.getDay();
-  if(dow===0 || dow===6) return { send:false, reason:'วัน'+DEBT_DOW_TH_[dow]+' ไม่ส่งเมล' };
-  if(debtSettings_().holidays.includes(debtYmd_(today))) return { send:false, reason:'วันหยุดที่ Admin กำหนด ไม่ส่งเมล' };
-  const add = {1:3, 2:6, 3:2, 4:4, 5:5}[dow];
+  if(!cfg.days[dow].send) return { send:false, reason:'วัน'+DEBT_DOW_TH_[dow]+' ไม่ส่งเมล (ตามที่ตั้งค่า)' };
+  if(cfg.holidays.includes(debtYmd_(today))) return { send:false, reason:'วันหยุดที่ Admin กำหนด ไม่ส่งเมล' };
+  const add = cfg.days[dow].add;
   const until = new Date(today.getFullYear(), today.getMonth(), today.getDate()+add);
-  return { send:true, until, reason:'วัน'+DEBT_DOW_TH_[dow]+' ส่งรายการที่ Due ถึง '+debtFmt_(until) };
+  return { send:true, until, reason:'วัน'+DEBT_DOW_TH_[dow]+' ส่งรายการที่ Due ถึง '+debtFmt_(until)+' (+'+add+' วัน)' };
 }
 /* ---- creation: vendors of a closed Payment batch whose summed net is over the threshold ---- */
 function debtItemsForPv_(pv){
-  const th = debtSettings_().threshold, groups = {};
+  const groups = {};
   const docs = pvDocIds(pv).map(id=>state.documents.find(x=>x.id===id)).filter(Boolean);
   docs.forEach(d=>{
     let lines = parseSapLines(d);
@@ -10716,7 +11070,7 @@ function debtItemsForPv_(pv){
     });
   });
   const payLink = (docs.find(d=>/^https?:\/\//i.test(d.docPaymentLink||'')) || {}).docPaymentLink || '';
-  return Object.keys(groups).map(k=>groups[k]).filter(g=>g.net > th).map(g=>{
+  return Object.keys(groups).map(k=>groups[k]).filter(g=>g.net > 0).map(g=>{
     const v = g.code ? findVendor_(pv.companyCode, g.code, g.name) : null;
     const dues = g.docs.map(d=>d.dueDate).filter(Boolean).sort((a,b)=>(debtDate_(a)||0)-(debtDate_(b)||0));
     const names = []; g.docs.forEach(d=>{ const n = String(d.docName||'').trim(); if(n && names.indexOf(n)===-1) names.push(n); });
@@ -10735,7 +11089,7 @@ async function debtMaybeCreate_(pvId){
     const res = await apiCall('createDebtApprovals', { companyCode:pv.companyCode, items, createdBy:fullName(state.user)||'' }, true);
     if(res && res.success && res.created && res.created.length){
       state.debtApprovals = (state.debtApprovals||[]).concat(res.created.map(normDebt_));
-      showToast('ยอด Vendor เกิน '+formatMoney(debtSettings_().threshold)+' — ส่ง '+res.created.length+' รายการเข้าเมนู "ขออนุมัติชำระหนี้" แล้ว', 5000);
+      showToast('ส่ง '+res.created.length+' รายการเข้าเมนู "ขออนุมัติชำระหนี้" แล้ว', 5000);
       render(); return res.created.length;
     }
   }catch(e){ try{ console.warn('debtMaybeCreate_', e); }catch(_){} }
@@ -10750,8 +11104,8 @@ async function debtScan_(){
     if(!isAdmin() && state.user.companyCodes && state.user.companyCodes.length && !state.user.companyCodes.map(String).includes(String(pv.companyCode))) return;
     debtItemsForPv_(pv).forEach(it=>{ if(!have.has(it.pvId+'|'+it.vendorCode+'|'+it.vendorName)) cand.push({ pv, it }); });
   });
-  if(!cand.length){ showToast('ไม่พบชุดที่ปิดรอบแล้วและมี Vendor เกินเกณฑ์ที่ยังไม่มีคำขอ'); return; }
-  const ok = await confirmBox_('ตรวจชุดที่ปิดรอบไปแล้ว', 'พบ '+cand.length+' รายการที่ Vendor เกิน '+formatMoney(debtSettings_().threshold)+' แต่ยังไม่มีคำขอ\n\n'+cand.slice(0,12).map(c=>'• '+c.pv.docPayment+' · '+c.it.vendorName+' · '+formatMoney(c.it.amount)).join('\n')+(cand.length>12?'\n…':'')+'\n\nต้องการสร้างคำขอย้อนหลังทั้งหมดนี้ใช่หรือไม่?', 'สร้างคำขอ', 'approve');
+  if(!cand.length){ showToast('ไม่พบชุดที่ปิดรอบแล้วที่ยังไม่มีคำขอ'); return; }
+  const ok = await confirmBox_('ตรวจชุดที่ปิดรอบไปแล้ว', 'พบ '+cand.length+' รายการ (Vendor ทุกยอด) ที่ยังไม่มีคำขอ\n\n'+cand.slice(0,12).map(c=>'• '+c.pv.docPayment+' · '+c.it.vendorName+' · '+formatMoney(c.it.amount)).join('\n')+(cand.length>12?'\n…':'')+'\n\nต้องการสร้างคำขอย้อนหลังทั้งหมดนี้ใช่หรือไม่?', 'สร้างคำขอ', 'approve');
   if(!ok) return;
   showBusyOverlay('กำลังสร้างคำขอ...');
   const byPv = {}; cand.forEach(c=>{ (byPv[c.pv.id] = byPv[c.pv.id] || { pv:c.pv, items:[] }).items.push(c.it); });
@@ -10803,7 +11157,7 @@ async function debtRemind(ids){
   const s = debtSettings_(), byTok = {};
   ids.forEach(id=>{
     const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r || r.status!=='รอผู้บริหารอนุมัติ') return;
-    [1,2].forEach(n=>{ if(r['a'+n+'Status'] || !r['tok'+n]) return; const k = r['tok'+n]; (byTok[k] = byTok[k] || { token:k, slot:n, ex:debtExecById_(r['approver'+n]), rows:[] }).rows.push(r); });
+    [1,2].forEach(n=>{ if(r['a'+n+'Status'] || !r['tok'+n] || debtManualList_(r).some(x=>x.slot===n && x.state==='pending')) return; const k = r['tok'+n]; (byTok[k] = byTok[k] || { token:k, slot:n, ex:debtExecById_(r['approver'+n]), rows:[] }).rows.push(r); });
   });
   const groups = Object.keys(byTok).map(k=>byTok[k]);
   if(!groups.length){ showToast('ผู้บริหารตอบครบแล้ว หรือไม่มีลิงก์ที่ส่งไว้'); return; }
@@ -10815,7 +11169,7 @@ async function debtRemind(ids){
   const mails = groups.map(g=>{
     const p = debtMailParts_(g.rows, g.ex, g.token);
     const banner = '<p style="font-family:Tahoma,Arial,sans-serif;color:#b45309;"><b>🔔 แจ้งเตือน:</b> รายการด้านล่างยังรอการพิจารณาจากท่าน</p>';
-    return { to:g.ex.email||'', cc:String(g.ex.ccEmails||'').split(/[;,\s]+/).filter(Boolean).join(','), subject:'[เตือน] '+p.subject, html:banner+p.html, text:'[แจ้งเตือน] ยังรอการพิจารณาจากท่าน\n\n'+p.text, ids:g.rows.map(r=>r.id), slot:g.slot, name:g.ex.name };
+    return { to:g.ex.email||'', cc:debtCc_(g.ex, g.rows), replyTo:debtReplyTo_(g.rows), subject:'[เตือน] '+p.subject, html:banner+p.html, text:'[แจ้งเตือน] ยังรอการพิจารณาจากท่าน\n\n'+p.text, ids:g.rows.map(r=>r.id), slot:g.slot, name:g.ex.name };
   });
   showBusyOverlay(s.mailLive ? 'กำลังส่งเมลเตือน...' : 'กำลังบันทึก...');
   const res = await apiCall('debtRemind', { mails, sentBy:fullName(state.user)||'' });
@@ -10869,12 +11223,13 @@ function debtHTML(){
   const cos = [...new Set((state.debtApprovals||[]).map(r=>String(r.companyCode)))].sort();
   const body = state.debtTab==='ready' ? debtReadyHTML_() : debtTableHTML_(state.debtTab);
   return `<div class="card">
-    <div class="eyebrow">ขออนุมัติชำระหนี้ · Payment เกิน ${formatMoney(s.threshold)} บาท ต่อ Vendor</div>
+    <div class="eyebrow">ขออนุมัติชำระหนี้ · ${debtBand_()==='over' ? 'Payment เกิน '+formatMoney(s.threshold)+' บาท ต่อ Vendor' : debtBand_()==='cane' ? 'Payment Cane — เพิ่มรายการเอง (Manual) ส่งผู้บริหารเป็นกลุ่ม' : 'Payment ไม่เกิน '+formatMoney(s.threshold)+' บาท ต่อ Vendor'}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 4px;">${[['under','Payment ไม่เกิน '+debtThLabel_(s.threshold)],['over','Payment เกิน '+debtThLabel_(s.threshold)],['cane','Payment Cane']].map(([k,l])=>{ const act = debtBand_()===k; const n = debtMine_(true).filter(r=>debtBandOf_(r)===k && r.status==='รอเจ้าหน้าที่การเงิน').length; return `<button class="btn btn-sm ${act?'btn-primary':'btn-outline'}" onclick="setDebtBand('${k}')" style="font-size:13px;padding:6px 14px;">${l}${n?` <span style="margin-left:6px;background:${act?'rgba(255,255,255,.28)':'var(--stamp-red,#C0392B)'};color:#fff;border-radius:9px;padding:0 7px;font-size:11px;" title="รอเจ้าหน้าที่การเงิน">${n}</span>`:''}</button>`; }).join('')}</div>
     ${isAdmin() && !s.enabled ? '<div style="background:#fff7e6;border:1px solid #f5c26b;color:#8a5a00;border-radius:8px;padding:8px 12px;margin:8px 0;font-size:12.5px;">⚙ ระบบนี้ <b>ปิดอยู่</b> — ผู้ใช้อื่นยังไม่เห็นเมนูนี้ และยังไม่สร้างคำขอใหม่อัตโนมัติ (เปิดได้ที่ Admin ▸ ขออนุมัติชำระหนี้)</div>' : ''}
     ${!s.mailLive ? '<div style="background:#eef4ff;border:1px solid #b7cdf5;color:#234a8f;border-radius:8px;padding:8px 12px;margin:8px 0;font-size:12.5px;">🧪 <b>โหมดจำลองการส่งเมล</b> — ระบบจะไม่ส่งเมลจริงถึงผู้บริหาร แต่ทำทุกขั้นตอนเหมือนจริง และให้ลิงก์ตอบกลับสำหรับทดสอบ</div>' : ''}
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0 12px;">
       <label style="font-size:12px;">บริษัท <select onchange="setDebtCompany(this.value)"><option value="all">ทุกบริษัท</option>${cos.map(c=>`<option value="${e(c)}" ${state.debtCompany===c?'selected':''}>${e(debtCompanyLabel_(c))}</option>`).join('')}</select></label>
-      ${canEditDebt_() ? '<button class="btn btn-sm btn-outline" onclick="debtScan_()" title="หาชุดที่ปิดรอบไปแล้วแต่ยังไม่มีคำขอ">🔍 ตรวจชุดที่ปิดรอบแล้ว</button>' : ''}
+      ${canEditDebt_() ? (debtBand_()==='cane' ? '<button class="btn btn-sm btn-primary" onclick="debtCaneDlg_()" title="คีย์รายการ Payment Cane เข้ามาเอง">＋ เพิ่มรายการ (Manual)</button>' : '<button class="btn btn-sm btn-outline" onclick="debtScan_()" title="หาชุดที่ปิดรอบไปแล้วแต่ยังไม่มีคำขอ">🔍 ตรวจชุดที่ปิดรอบแล้ว</button>') : ''}
     </div>
     <div class="tabs">${tabHtml}</div>
     ${debtFilterBarHTML_()}
@@ -10894,17 +11249,17 @@ function debtTableHTML_(tab){
     const near = tab==='ok' && days!=null && days<=3 && !r.dueChecked;
     const chips = (r.approver1||r.approver2) ? [1,2].map(n=>{ const a = r['a'+n+'Status']; const ic = a==='อนุมัติ' ? '✔' : a==='ไม่อนุมัติ' ? '✖' : '⏳'; const col = a==='อนุมัติ' ? '#0a7a2f' : a==='ไม่อนุมัติ' ? '#b91c1c' : '#8a6d00'; return `<div style="font-size:11.5px;color:${col};white-space:nowrap;">ท่านที่ ${n}: ${ic} ${e(debtExecName_(r['approver'+n]))}${r['a'+n+'Note'] ? ' <span style="color:var(--ink-soft);">· '+e(r['a'+n+'Note'])+'</span>' : ''}</div>`; }).join('') : '<span style="color:var(--ink-soft);">ยังไม่ระบุ</span>';
     let act = '';
-    if(can){
-      if(tab==='todo') act = `<button class="btn btn-sm btn-primary" onclick="toggleDebtRow('${e(r.id)}')">${open?'ปิด':'กรอกข้อมูล'}</button> <button class="icon-btn" title="ไม่ส่งอนุมัติ — รายการนี้ไม่ต้องขออนุมัติชำระหนี้ (ย้ายไปแท็บ ไม่ส่งอนุมัติ)" onclick="debtSkip('${e(r.id)}')">${DEBT_SKIP_SVG}</button>`;
+    if(can && canEditDebtRow_(r)){
+      if(tab==='todo') act = `<button class="btn btn-sm btn-primary" onclick="toggleDebtRow('${e(r.id)}')">${open?'ปิด':'กรอกข้อมูล'}</button> <button class="btn btn-sm ${debtMissing_(r).length?'btn-outline':'btn-approve'}" onclick="debtSubmit('${e(r.id)}')" title="${debtMissing_(r).length?'ยังกรอกไม่ครบ: '+e(debtMissing_(r).join(', ')):(debtBandOf_(r)==='under'?'ส่งขออนุมัติผู้บริหารทันที':'ส่งเข้าแท็บ พร้อมส่งเมล')}">ส่ง</button> <button class="icon-btn" title="ไม่ส่งอนุมัติ — รายการนี้ไม่ต้องขออนุมัติชำระหนี้ (ย้ายไปแท็บ ไม่ส่งอนุมัติ)" onclick="debtSkip('${e(r.id)}')">${DEBT_SKIP_SVG}</button>`;
       else if(tab==='skip') act = `<button class="btn btn-sm btn-outline" onclick="debtUnskip('${e(r.id)}')" title="ส่งกลับไปแท็บ รอเจ้าหน้าที่การเงิน">↩ ส่งกลับรอเจ้าหน้าที่การเงิน</button>`;
       else if(tab==='ready') act = `<button class="btn btn-sm btn-outline" onclick="debtBack('${e(r.id)}')">↩ กลับไปแก้ไข</button>`;
-      else if(tab==='wait') act = `<button class="icon-btn" title="Remind — ส่งเมลเตือนผู้บริหารที่ยังไม่ตอบอีกครั้ง" onclick="debtRemind(['${e(r.id)}'])">${DEBT_BELL_SVG}</button> <button class="btn btn-sm btn-outline" onclick="debtBack('${e(r.id)}')" title="ถอนกลับมาแก้ไข/ส่งเมลใหม่">↩ ถอนกลับ</button>${debtLastRemind_(r)}`;
+      else if(tab==='wait') act = `<button class="btn btn-sm btn-outline" onclick="debtManualDlg_('${e(r.id)}')" title="ผู้บริหารตอบทางเมล Reply — บันทึกผลแทน (ต้องแนบลิงก์หลักฐาน)">✍ บันทึกผลแทน</button> <button class="icon-btn" title="Remind — ส่งเมลเตือนผู้บริหารที่ยังไม่ตอบอีกครั้ง" onclick="debtRemind(['${e(r.id)}'])">${DEBT_BELL_SVG}</button> <button class="btn btn-sm btn-outline" onclick="debtBack('${e(r.id)}')" title="ถอนกลับมาแก้ไข/ส่งเมลใหม่">↩ ถอนกลับ</button>${debtLastRemind_(r)}`;
       else if(tab==='ok') act = r.dueChecked ? `<span style="font-size:11.5px;color:#0a7a2f;">✔ ตรวจแล้ว<br>${e(r.dueCheckedBy||'')}</span>` : `<button class="btn btn-sm btn-outline" onclick="debtDueCheck('${e(r.id)}')">✔ ตรวจผลอนุมัติแล้ว</button>`;
       else if(tab==='rej') act = `<button class="btn btn-sm btn-primary" onclick="debtBack('${e(r.id)}')">↺ แก้ไขแล้วส่งใหม่</button>`;
     }
     const tokenBtn = (tab==='wait' && !debtSettings_().mailLive && r.tok1) ? `<div style="margin-top:4px;"><button class="btn btn-sm btn-outline" onclick="debtShowTestLinks('${e(r.id)}')">🔗 ลิงก์ทดสอบ</button></div>` : '';
     let row = `<tr class="${open?'row-open':''}">
-      <td class="mono" style="font-size:11.5px;">${e(r.id)}<div style="color:var(--ink-soft);">${e(r.docPayment||'')}</div></td>
+      <td class="mono" style="font-size:11.5px;">${e(r.id)}<div style="color:var(--ink-soft);">${r.kind==='cane' ? '🌾 Cane'+(r.docPayment?' · '+e(r.docPayment):'') : e(r.docPayment||'')}</div></td>
       <td>${e(debtCompanyLabel_(r.companyCode))}</td>
       <td>${e(r.payerAccountOwner||'-')}<div style="font-size:11px;color:var(--ink-soft);">${e(r.payerAccountNo||'')}</div></td>
       <td><b>${e(r.payeeName||'-')}</b></td>
@@ -10912,7 +11267,7 @@ function debtTableHTML_(tab){
       <td style="text-align:right;"><b>${formatMoney(r.amount)}</b></td>
       <td style="white-space:nowrap;">${e(debtShow_(r.dueDate))}${near ? `<div style="font-size:11px;font-weight:700;color:#b45309;">⏰ ${days<0?'เลย Due แล้ว':days===0?'ครบ Due วันนี้':'อีก '+days+' วันครบ Due'}</div>` : ''}</td>
       <td style="white-space:nowrap;">${debtLinkIcons_(r)}</td>
-      ${tab==='skip' ? `<td style="font-size:11.5px;color:var(--ink-soft);">${debtSkipInfo_(r)}</td>` : tab==='todo' ? `<td style="font-size:11.5px;">${r.corpId||r.transactionId ? 'Corp '+e(r.corpId||'-')+'<br>Txn '+e(r.transactionId||'-') : '<span style="color:var(--ink-soft);">ยังไม่กรอก</span>'}</td>` : `<td>${chips}${tokenBtn}</td>`}
+      ${tab==='skip' ? `<td style="font-size:11.5px;color:var(--ink-soft);">${debtSkipInfo_(r)}</td>` : tab==='todo' ? `<td style="font-size:11.5px;">${r.corpId||r.transactionId ? 'Corp '+e(r.corpId||'-')+'<br>Txn '+e(r.transactionId||'-')+(debtMissing_(r).length ? '' : '<div style="color:#0a7a2f;font-weight:600;">✔ กรอกครบ — กด "ส่ง" ได้</div>') : '<span style="color:var(--ink-soft);">ยังไม่กรอก</span>'}</td>` : `<td>${chips}${tokenBtn}${tab==='wait' ? debtManualBox_(r) : ''}</td>`}
       <td style="white-space:nowrap;">${act}</td></tr>`;
     if(open && tab==='todo') row += debtFormRow_(r);
     return row;
@@ -10923,7 +11278,17 @@ function debtTableHTML_(tab){
 function debtFormRow_(r, span){
   const e = admEsc_, execs = debtExecs_().filter(x=>x.active!==false && x.active!=='false');
   const opt = sel => '<option value="">— เลือก —</option>'+execs.map(x=>`<option value="${e(x.id)}" ${String(sel)===String(x.id)?'selected':''}>${e(x.name)}${x.position?' · '+e(x.position):''}</option>`).join('');
-  return `<tr class="action-row"><td colspan="${span||10}"><div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:12px;align-items:end;">
+  const caneFields = r.kind!=='cane' ? '' : `<div style="display:grid;grid-template-columns:1fr 1fr 2fr;gap:12px;margin-bottom:10px;align-items:end;">
+    <div class="field"><label>จำนวนเงิน (บาท) *</label><input type="text" inputmode="decimal" id="debt-amt-${e(r.id)}" value="${e(r.amount||'')}"></div>
+    <div class="field"><label>Value Date (Due) *</label><input type="date" id="debt-due-${e(r.id)}" value="${e(debtDate_(r.dueDate) ? debtYmd_(debtDate_(r.dueDate)) : '')}"></div>
+    <div class="field"><label>รายละเอียด (ชำระค่า) *</label><input type="text" id="debt-detail-${e(r.id)}" value="${e(r.detail||'')}"></div>
+    <div class="field"><label>ผู้ขอโอน (บัญชีผู้จ่าย) — เลขที่</label><input type="text" id="debt-pano-${e(r.id)}" value="${e(r.payerAccountNo||'')}"></div>
+    <div class="field"><label>ผู้ขอโอน — ชื่อบัญชี</label><input type="text" id="debt-paown-${e(r.id)}" value="${e(r.payerAccountOwner||'')}"></div>
+    <div class="field"><label>เลขบัญชีผู้รับโอน</label><input type="text" id="debt-pyacc-${e(r.id)}" value="${e(r.payeeAccount||'')}"></div>
+    <div class="field" style="grid-column:span 2;"><label>ลิงก์ไฟล์ Payment</label><input type="text" id="debt-lkp-${e(r.id)}" value="${e(r.linkPayment||'')}" placeholder="https://..."></div>
+    <div class="field"><label>ลิงก์เอกสารประกอบ</label><input type="text" id="debt-lkd-${e(r.id)}" value="${e(r.linkDocs||'')}" placeholder="https://..."></div>
+  </div>`;
+  return `<tr class="action-row"><td colspan="${span||10}">${caneFields}<div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:12px;align-items:end;">
     <div class="field"><label>ผู้รับโอน</label><input type="text" id="debt-payee-${e(r.id)}" value="${e(r.payeeName||'')}"></div>
     <div class="field"><label>Corp ID *</label><input type="text" id="debt-corp-${e(r.id)}" value="${e(r.corpId||'')}"></div>
     <div class="field"><label>Transaction ID *</label><input type="text" id="debt-txn-${e(r.id)}" value="${e(r.transactionId||'')}"></div>
@@ -10933,7 +11298,7 @@ function debtFormRow_(r, span){
     <div class="field"><label>ผู้อนุมัติ ท่านที่ 2 *</label><select id="debt-a2-${e(r.id)}">${opt(r.approver2)}</select></div>
   </div>
   ${!execs.length ? '<div style="color:#b91c1c;font-size:12px;margin:4px 0;">ยังไม่มีรายชื่อผู้บริหารในระบบ — ให้ Admin เพิ่มที่ Admin ▸ ขออนุมัติชำระหนี้ ก่อน</div>' : ''}
-  <div style="display:flex;gap:8px;margin-top:8px;"><button class="btn btn-sm btn-approve" onclick="debtSave('${e(r.id)}')">บันทึก</button><button class="btn btn-sm btn-outline" onclick="state.debtExpanded=null;render();">ปิด</button><span style="font-size:12px;color:var(--ink-soft);align-self:center;">กรอกครบทุกช่อง * ระบบจะย้ายไปแท็บ "พร้อมส่งเมล" ให้เอง</span></div></td></tr>`;
+  <div style="display:flex;gap:8px;margin-top:8px;"><button class="btn btn-sm btn-approve" onclick="debtSave('${e(r.id)}')">บันทึก</button><button class="btn btn-sm btn-outline" onclick="state.debtExpanded=null;render();">ปิด</button><span style="font-size:12px;color:var(--ink-soft);align-self:center;">กรอกครบทุกช่อง * แล้วกด "บันทึก" — จากนั้นตรวจสอบและกดปุ่ม "ส่ง" ที่ท้ายแถวอีกครั้ง</span></div></td></tr>`;
 }
 async function debtPatch_(r, patch, okMsg){
   const res = await apiCall('updateDebtApproval', Object.assign({ id:r.id, expectStatus:r.status }, patch));
@@ -10942,14 +11307,22 @@ async function debtPatch_(r, patch, okMsg){
 }
 function debtHist_(r, entry){ let h = []; try{ h = r.historyLog ? JSON.parse(r.historyLog) : []; }catch(e){ h = []; } h.push(entry); return JSON.stringify(h); }
 async function debtSave(id){
-  const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r || !canEditDebt_()) return;
+  const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r || !canEditDebtRow_(r)) return;
   const g = k => { const el = document.getElementById('debt-'+k+'-'+id); return el ? el.value.trim() : ''; };
   const p = { payeeName:g('payee'), corpId:g('corp'), transactionId:g('txn'), approver1:g('a1'), approver2:g('a2') };
-  const miss = []; if(!p.payeeName) miss.push('ผู้รับโอน'); if(!p.corpId) miss.push('Corp ID'); if(!p.transactionId) miss.push('Transaction ID'); if(!p.approver1) miss.push('ผู้อนุมัติท่านที่ 1'); if(!p.approver2) miss.push('ผู้อนุมัติท่านที่ 2');
+  const miss = [];
+  if(r.kind==='cane'){
+    const amt = parseFloat(g('amt').replace(/,/g,'')), dd = g('due') ? new Date(g('due')+'T00:00:00') : null;
+    if(!(amt>0)){ showToast('กรอกจำนวนเงินให้ถูกต้อง'); return; }
+    if(!dd || isNaN(dd.getTime())){ showToast('เลือก Value Date (Due)'); return; }
+    if(!g('detail')){ showToast('กรอกรายละเอียด (ชำระค่า)'); return; }
+    Object.assign(p, { amount:String(amt), dueDate:debtFmt_(dd), detail:g('detail'), vendorName:p.payeeName, payerAccountNo:g('pano'), payerAccountOwner:g('paown'), payeeAccount:g('pyacc'), linkPayment:g('lkp'), linkDocs:g('lkd') });
+  } if(!p.payeeName) miss.push('ผู้รับโอน'); if(!p.corpId) miss.push('Corp ID'); if(!p.transactionId) miss.push('Transaction ID'); if(!p.approver1) miss.push('ผู้อนุมัติท่านที่ 1'); if(!p.approver2) miss.push('ผู้อนุมัติท่านที่ 2');
   if(p.approver1 && p.approver1===p.approver2){ showToast('ผู้อนุมัติท่านที่ 1 และ 2 ต้องเป็นคนละท่าน'); return; }
   const me = fullName(state.user), now = nowStr(), complete = !miss.length;
   const patch = Object.assign({}, p, { filledBy:me, filledDate:now, historyLog: debtHist_(r, { stage:'เจ้าหน้าที่การเงินกรอกข้อมูล', actor:me, date:now, note: complete ? '' : 'ยังไม่ครบ: '+miss.join(', '), action:'fill' }) });
-  if(complete) patch.status = 'พร้อมส่งเมล'; else if(r.status==='พร้อมส่งเมล') patch.status = 'รอเจ้าหน้าที่การเงิน';   // an edit that leaves something blank sends it back to the finance tab
+  // saving no longer forwards the request: the finance officer checks it and presses "ส่ง". An edit in the "พร้อมส่งเมล" tab that leaves something blank sends it back to the finance tab.
+  if(!complete && r.status==='พร้อมส่งเมล') patch.status = 'รอเจ้าหน้าที่การเงิน';
   showBusyOverlay('กำลังบันทึกข้อมูล กรุณารอสักครู่...');
   const wasReady = r.status==='พร้อมส่งเมล';
   const ok = await debtPatch_(r, patch);
@@ -10957,10 +11330,201 @@ async function debtSave(id){
   if(!ok) return;
   if(complete) state.debtExpanded = null;
   render();
-  noticeBox_(wasReady ? 'บันทึกการแก้ไขเรียบร้อย' : 'บันทึกข้อมูลเรียบร้อย', r.id, complete ? (wasReady ? 'ข้อมูลที่แก้ไขจะแสดงในเมลรอบที่ส่งต่อไป' : 'ย้ายไปแท็บ "พร้อมส่งเมล" แล้ว') : 'ยังกรอกไม่ครบ: '+miss.join(', ')+(wasReady ? ' — รายการกลับไปแท็บ "รอเจ้าหน้าที่การเงิน"' : ''));
+  noticeBox_(wasReady ? 'บันทึกการแก้ไขเรียบร้อย' : 'บันทึกข้อมูลเรียบร้อย', r.id, complete ? (wasReady ? 'ข้อมูลที่แก้ไขจะแสดงในเมลรอบที่ส่งต่อไป' : 'กรอกครบแล้ว — ตรวจสอบอีกครั้ง แล้วกดปุ่ม "ส่ง" ท้ายแถวเมื่อพร้อม') : 'ยังกรอกไม่ครบ: '+miss.join(', ')+(wasReady ? ' — รายการกลับไปแท็บ "รอเจ้าหน้าที่การเงิน"' : ''));
+}
+/* ---- manual result (executive replied by mail): record with evidence link, then (per Admin setting) a second person confirms ---- */
+function debtManualList_(r){ try{ const a = JSON.parse(r.manualLog||'[]'); return Array.isArray(a) ? a : []; }catch(e){ return []; } }
+function debtNeedsRecheck_(r){ const m = debtSettings_().manualRecheck; return m==='both' || (m==='over' && debtBandOf_(r)!=='under'); }
+function canDecideManual_(r){
+  if(!state.user || !['Admin','หัวหน้าแผนกการเงิน','ผู้อนุมัติการเงิน'].includes(state.user.role)) return false;
+  const sc = debtScope_(); return !sc || sc.includes(String(r.companyCode));
+}
+function debtManualBox_(r){
+  const e = admEsc_, pend = debtManualList_(r).filter(x=>x.state==='pending' && !r['a'+x.slot+'Status']);
+  return pend.map(x=>`<div style="margin-top:4px;padding:4px 6px;border:1px dashed #d9a441;border-radius:6px;background:#fffaf0;font-size:11.5px;color:#8a5a00;">⏳ ท่านที่ ${x.slot}: รอตรวจหลักฐาน — <b>${e(x.st)}</b> (Manual · ${e(x.by)}${x.replyAt?' · ตอบ '+e(x.replyAt):''}) <a href="${e(x.evidence)}" target="_blank" rel="noopener">🔗 หลักฐาน</a>${x.note?'<div style="color:var(--ink-soft);">'+e(x.note)+'</div>':''}${canDecideManual_(r) && String(x.byId)!==String(state.user.id) ? `<div style="margin-top:3px;"><button class="btn btn-sm btn-approve" onclick="debtManualDecide('${e(r.id)}',${x.slot},'confirm')">✔ ตรวจหลักฐานแล้ว ยืนยัน</button> <button class="btn btn-sm btn-reject" onclick="debtManualDecide('${e(r.id)}',${x.slot},'reject')">✖ ปฏิเสธ</button></div>` : (canDecideManual_(r) ? '<div style="color:var(--ink-soft);">(ผู้บันทึกยืนยันเองไม่ได้ — ต้องให้อีกท่านตรวจ)</div>' : '')}</div>`).join('');
+}
+function debtManualDlg_(id){
+  const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r || !canEditDebtRow_(r) || r.status!=='รอผู้บริหารอนุมัติ') return;
+  const e = admEsc_, pend = debtManualList_(r).filter(x=>x.state==='pending').map(x=>x.slot);
+  const slots = [1,2].filter(n=>!r['a'+n+'Status'] && !pend.includes(n));
+  if(!slots.length){ showToast('ผู้บริหารตอบครบแล้ว หรือมีรายการที่กำลังรอตรวจหลักฐานอยู่'); return; }
+  const d = new Date(); d.setMinutes(d.getMinutes()-d.getTimezoneOffset());
+  debtDialog_(`<div style="font-weight:700;margin-bottom:4px;">✍ บันทึกผลแทนผู้บริหาร (ตอบทางเมล Reply)</div>
+    <div style="font-size:12.5px;color:var(--ink-soft);margin-bottom:10px;">${e(r.payeeName||r.vendorName||'-')} · ${formatMoney(r.amount)} บาท · ${e(r.id)}</div>
+    <div style="display:grid;gap:10px;">
+      <div class="field" style="margin:0;"><label>ผู้บริหารท่านที่</label><select id="dm-slot" style="width:100%;">${slots.map(n=>`<option value="${n}">ท่านที่ ${n} — ${e(debtExecName_(r['approver'+n]))}</option>`).join('')}</select></div>
+      <div class="field" style="margin:0;"><label>ผลที่ผู้บริหารตอบ</label><select id="dm-st" style="width:100%;"><option value="อนุมัติ">อนุมัติ (Approve / Done)</option><option value="ไม่อนุมัติ">ไม่อนุมัติ</option></select></div>
+      <div class="field" style="margin:0;"><label>วัน-เวลาที่ผู้บริหารตอบเมล</label><input type="datetime-local" id="dm-at" value="${d.toISOString().slice(0,16)}" style="width:100%;"></div>
+      <div class="field" style="margin:0;"><label>ลิงก์หลักฐาน * (เช่น ภาพ/PDF ของเมลตอบที่เก็บไว้ใน Drive หรือ SharePoint)</label><input type="url" id="dm-ev" placeholder="https://..." style="width:100%;"></div>
+      <div class="field" style="margin:0;"><label>หมายเหตุ (ถ้ามี)</label><input type="text" id="dm-note" style="width:100%;"></div>
+    </div>
+    <div style="font-size:12px;margin-top:8px;color:${debtNeedsRecheck_(r)?'#8a5a00':'var(--ink-soft)'};">${debtNeedsRecheck_(r) ? '⏳ รายการนี้ต้องให้หัวหน้าแผนกการเงิน / ผู้อนุมัติการเงิน ตรวจหลักฐานและยืนยันก่อน จึงจะมีผล' : 'บันทึกแล้วมีผลทันที ลิงก์ตอบในเมลของท่านนี้จะใช้ไม่ได้อีก'}</div>
+    <div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end;"><button class="btn btn-outline" onclick="document.getElementById('debtDlg').remove()">ยกเลิก</button><button class="btn btn-primary" id="dm-ok">บันทึกผล</button></div>`);
+  setTimeout(()=>{ const b = document.getElementById('dm-ok'); if(b) b.onclick = ()=>debtManualRecord(id); }, 0);
+}
+function debtManualErr_(err){
+  return ({ forbidden:'คุณไม่มีสิทธิ์ทำรายการนี้', evidence_required:'ต้องใส่ลิงก์หลักฐาน (ขึ้นต้นด้วย http:// หรือ https://)', reply_time_required:'ใส่วัน-เวลาที่ผู้บริหารตอบ', already_answered:'ผู้บริหารท่านนี้ตอบไปแล้ว กรุณารีเฟรช', status_changed:'สถานะรายการเปลี่ยนไปแล้ว กรุณารีเฟรช', same_person:'ผู้บันทึกยืนยันรายการของตัวเองไม่ได้', no_pending:'ไม่พบรายการที่รอตรวจ กรุณารีเฟรช', company_forbidden:'รายการของบริษัทอื่น แก้ไขไม่ได้', unknown_action:'ต้อง Deploy Code.gs เวอร์ชันล่าสุดก่อน' })[err] || 'บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง';
+}
+async function debtManualRecord(id){
+  const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r) return;
+  const g = k => (document.getElementById('dm-'+k)||{}).value||'';
+  const ev = g('ev').trim(), at = g('at').trim();
+  if(!/^https?:\/\/\S+$/i.test(ev)){ showToast('ต้องใส่ลิงก์หลักฐาน (ขึ้นต้นด้วย http:// หรือ https://)'); return; }
+  if(!at){ showToast('ใส่วัน-เวลาที่ผู้บริหารตอบเมล'); return; }
+  const btn = document.getElementById('dm-ok'); if(btn) btn.disabled = true;
+  const res = await apiCall('debtManualRecord', { id, slot:Number(g('slot')), st:g('st'), replyAt:at.replace('T',' '), evidence:ev, note:g('note').trim() });
+  if(!res || !res.success){ if(btn) btn.disabled = false; showToast(debtManualErr_(res && res.error)); return; }
+  Object.assign(r, normDebt_(res.debt||{}));
+  const d = document.getElementById('debtDlg'); if(d) d.remove();
+  render();
+  noticeBox_(res.applied ? 'บันทึกผลแทนผู้บริหารแล้ว' : 'บันทึกแล้ว — รอตรวจหลักฐาน', r.id, res.applied ? 'ผลมีผลทันที และระบบแจ้งผลทางเมลตามปกติ (เมื่อเปิดส่งเมลจริง)' : 'ให้หัวหน้าแผนกการเงิน / ผู้อนุมัติการเงิน กดตรวจหลักฐานและยืนยันในแท็บ "รอผู้บริหารอนุมัติ"');
+}
+async function debtManualDecide(id, slot, decision){
+  const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r || !canDecideManual_(r)) return;
+  let note = '';
+  if(decision==='reject'){ if(!await confirmBox_('ปฏิเสธหลักฐาน', 'ปฏิเสธหลักฐานที่การเงินบันทึกแทนผู้บริหารท่านที่ '+slot+'?\n\nรายการจะกลับไปให้การเงินบันทึกใหม่ (ผลยังไม่มีผล)', 'ปฏิเสธ', 'reject')) return; }
+  else if(!await confirmBox_('ยืนยันหลักฐาน', 'ตรวจหลักฐานแล้วและยืนยันผลที่การเงินบันทึกแทนผู้บริหารท่านที่ '+slot+' ใช่หรือไม่?', 'ยืนยัน', 'approve')) return;
+  showBusyOverlay('กำลังบันทึก...');
+  const res = await apiCall('debtManualDecide', { id, slot, decision, note });
+  hideBusyOverlay();
+  if(!res || !res.success){ showToast(debtManualErr_(res && res.error)); return; }
+  Object.assign(r, normDebt_(res.debt||{})); render();
+  showToast(res.applied ? 'ยืนยันแล้ว — ผลมีผลแล้ว' : 'ปฏิเสธหลักฐานแล้ว ส่งกลับให้การเงินบันทึกใหม่');
+}
+// one block of mail-round settings for a group ('over' / 'cane') — each group has its own times, send days, Due window, holidays and group mail
+function debtBandSettingsHTML_(k, title){
+  if(k==='cane') return debtCaneSettingsHTML_(title);
+  const c = debtBandCfg_(k), e = admEsc_, DOW = [1,2,3,4,5,6,0];
+  return `<div class="field full" style="border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--surface-2,#f6f7fb);">
+    <div style="font-weight:700;margin-bottom:8px;">⏱ รอบส่งเมล — ${e(title)}</div>
+    <div class="field"><label>เวลารอบส่ง (แสดงในหน้าพร้อมส่งเมล คั่นด้วย ,)</label><input type="text" id="debt-${k}-times" value="${e(c.times)}" placeholder="09:00, 13:00"><div style="font-size:11.5px;color:var(--ink-soft);margin-top:2px;">ตอนนี้ผู้ใช้เป็นคนกด "ส่งเมลรอบนี้" เอง เวลานี้เป็นข้อความบอกรอบ — ระบบส่งอัตโนมัติตามเวลายังไม่ได้เปิดใช้</div></div>
+    <table class="data" style="margin:6px 0 10px;max-width:520px;"><thead><tr><th>วัน</th><th style="text-align:center;">ส่งเมล</th><th>ส่งรายการที่ Due ภายใน (วัน นับจากวันส่ง)</th></tr></thead><tbody>${DOW.map(d=>`<tr><td>${DEBT_DOW_TH_[d]}</td><td style="text-align:center;"><input type="checkbox" id="debt-${k}-send-${d}" ${c.days[d].send?'checked':''}></td><td><input type="number" min="0" max="30" id="debt-${k}-add-${d}" value="${c.days[d].add}" style="width:80px;"></td></tr>`).join('')}</tbody></table>
+    <div class="field"><label>เมลกลุ่มที่ต้อง CC เพิ่ม <span style="font-weight:400;color:var(--ink-soft);">คั่นด้วย , หรือ ; — ใช้ CC เมลขออนุมัติ/เตือน/แจ้งผล และตั้งเป็น Reply-To (เผื่อผู้บริหารตอบอนุมัติทางเมล Reply)</span></label><input type="text" id="debt-${k}-gm" value="${e(c.groupMail)}" placeholder="เช่น fin_fac_sugar@mitrphol.com; group2@mitrphol.com"></div>
+    <div class="field"><label>วันหยุดที่ไม่ส่งเมล (วันละบรรทัด ปปปป-ดด-วว เช่น 2026-12-31)</label><textarea id="debt-${k}-hol" rows="2">${e(c.holidays.join('\n'))}</textarea></div>
+  </div>`;
+}
+/* ---- Payment Cane: round calendar (Admin) ---- */
+function debtCaneSettingsHTML_(title){
+  const c = debtBandCfg_('cane'), e = admEsc_;
+  if(!state.caneDraft) state.caneDraft = JSON.parse(JSON.stringify(c.calendar));
+  const ph = ['ปีการผลิต','วันที่รอบ','ยอดรวม','ยอดรวมบาท','จำนวนรายการ'].map(x=>'<code>{'+x+'}</code>').join(' ');
+  return `<div class="field full" style="border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--surface-2,#f6f7fb);">
+    <div style="font-weight:700;margin-bottom:8px;">⏱ รอบจ่าย & เมล — ${e(title)}</div>
+    <div class="field"><label>ปีการผลิต (ใช้ในหัวเรื่อง/เนื้อเมล)</label><input type="text" id="debt-cane-year" value="${e(c.year)}" placeholder="${e(debtCaneYear_(c))} (เว้นว่าง = คำนวณอัตโนมัติ)"></div>
+    <div class="field"><label>เวลาเริ่มต้นเมื่อติ๊กวันใหม่ (คั่นด้วย ,)</label><input type="text" id="debt-cane-times" value="${e(c.times)}" placeholder="09:00, 13:00"></div>
+    <div class="field"><label>ปฏิทินรอบจ่าย — คลิกวันที่เพื่อติ๊ก/ยกเลิก แล้วตั้งเวลาส่งเมลของแต่ละวันด้านล่าง</label><div id="cane-cal">${caneCalInner_()}</div>
+      <div style="font-size:11.5px;color:var(--ink-soft);margin-top:4px;">รอบที่ติ๊กใช้แสดงในหน้า "พร้อมส่งเมล" (รอบถัดไป) — ตอนนี้ยังต้องกด "ส่งเมลรอบนี้" เอง ระบบจะส่งทุกรายการ Cane ที่พร้อมส่งในขณะนั้น (ไม่กรองตาม Due) · กด 💾 บันทึกการตั้งค่า ด้านล่างเพื่อเก็บปฏิทิน</div></div>
+    <div class="field"><label>รูปแบบหัวเรื่องเมล (ตัวแปร: ${ph})</label><input type="text" id="debt-cane-subj" value="${e(c.subject)}"></div>
+    <div class="field"><label>ข้อความนำในเนื้อเมล (ตัวแปรเดียวกัน)</label><textarea id="debt-cane-intro" rows="3">${e(c.intro)}</textarea></div>
+    <div class="field"><label>เมลกลุ่มที่ต้อง CC เพิ่ม <span style="font-weight:400;color:var(--ink-soft);">คั่นด้วย , หรือ ; — ใช้ CC เมลขออนุมัติ/เตือน/แจ้งผล และตั้งเป็น Reply-To</span></label><input type="text" id="debt-cane-gm" value="${e(c.groupMail)}" placeholder="เช่น fin_fac_sugar@mitrphol.com; group2@mitrphol.com"></div>
+  </div>`;
+}
+function caneCalInner_(){
+  const e = admEsc_, cal = state.caneDraft || {}, now = new Date(), m = state.caneCalMonth || (state.caneCalMonth = { y:now.getFullYear(), m:now.getMonth() });
+  const dim = new Date(m.y, m.m+1, 0).getDate(), lead = (new Date(m.y, m.m, 1).getDay()+6)%7, today = debtYmd_(now);
+  let cells = ''; for(let i=0;i<lead;i++) cells += '<div></div>';
+  for(let d=1; d<=dim; d++){
+    const ymd = m.y+'-'+('0'+(m.m+1)).slice(-2)+'-'+('0'+d).slice(-2), on = !!cal[ymd], past = ymd<today;
+    cells += `<button type="button" onclick="caneCalToggle('${ymd}')" style="padding:6px 0;border-radius:8px;border:1px solid ${on?'#1C6EA4':'var(--line)'};background:${on?'#1C6EA4':ymd===today?'#fff7e0':'#fff'};color:${on?'#fff':past?'#aaa':'inherit'};font-weight:${on?700:400};cursor:pointer;" data-cal="${ymd}">${d}</button>`;
+  }
+  const keys = Object.keys(cal).sort();
+  const rows = keys.map(k=>{ const d = new Date(+k.slice(0,4), +k.slice(5,7)-1, +k.slice(8,10)), past = k<today;
+    return `<tr style="${past?'color:#999;':''}"><td style="white-space:nowrap;">${e(DEBT_DOW_TH_[d.getDay()])} ${e(debtFmt_(d))}${past?' (ผ่านแล้ว)':''}</td><td><input type="text" value="${e(cal[k].times)}" data-caltime="${k}" onchange="caneCalSet('${k}','times',this.value)" style="width:150px;"></td><td><input type="text" value="${e(cal[k].note||'')}" data-calnote="${k}" onchange="caneCalSet('${k}','note',this.value)" placeholder="หมายเหตุ เช่น รอบจ่ายงวด 3" style="width:100%;"></td><td><button type="button" class="icon-btn" title="เอาออก" onclick="caneCalToggle('${k}')">✕</button></td></tr>`; }).join('');
+  return `<div style="max-width:380px;"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;"><button type="button" class="btn btn-sm btn-outline" onclick="caneCalMove(-1)">◀</button><b>${e(DEBT_MON_TH_[m.m])} ${m.y+543}</b><button type="button" class="btn btn-sm btn-outline" onclick="caneCalMove(1)">▶</button></div>
+    <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center;font-size:12px;color:var(--ink-soft);margin-bottom:4px;">${['จ','อ','พ','พฤ','ศ','ส','อา'].map(x=>'<div>'+x+'</div>').join('')}</div>
+    <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center;">${cells}</div></div>
+    <div style="margin-top:10px;">${keys.length ? `<table class="data" style="max-width:680px;"><thead><tr><th>วันที่รอบจ่าย</th><th>เวลาส่งเมล</th><th>หมายเหตุ</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : '<div style="font-size:12.5px;color:var(--ink-soft);">ยังไม่ได้ติ๊กวันที่</div>'}</div>`;
+}
+function caneCalRefresh_(){ const el = document.getElementById('cane-cal'); if(el) el.innerHTML = caneCalInner_(); }
+function caneCalToggle(ymd){
+  const d = state.caneDraft || (state.caneDraft = {});
+  if(d[ymd]) delete d[ymd]; else { const t = ((document.getElementById('debt-cane-times')||{}).value||'09:00, 13:00').trim(); d[ymd] = { times:t, note:'' }; }
+  caneCalRefresh_();
+}
+function caneCalMove(n){ const m = state.caneCalMonth || { y:new Date().getFullYear(), m:new Date().getMonth() }, t = new Date(m.y, m.m+n, 1); state.caneCalMonth = { y:t.getFullYear(), m:t.getMonth() }; caneCalRefresh_(); }
+function caneCalSet(ymd, f, v){ if(state.caneDraft && state.caneDraft[ymd]) state.caneDraft[ymd][f] = String(v||'').trim(); }
+function debtCaneDlg_(){
+  if(!canEditDebt_()) return;
+  const e = admEsc_, sc = debtScope_(), cos = (state.companies||[]).filter(c=>!sc || sc.includes(String(c.code))),
+    execs = debtExecs_().filter(x=>x.active!==false && x.active!=='false'),
+    opt = '<option value="">— เลือก —</option>'+execs.map(x=>`<option value="${e(x.id)}">${e(x.name)}${x.position?' · '+e(x.position):''}</option>`).join('');
+  const f = (id,label,extra,full) => `<div class="field" style="margin:0;${full?'grid-column:1/-1;':''}"><label>${label}</label>${extra||`<input type="text" id="cn-${id}" style="width:100%;">`}</div>`;
+  debtDialog_(`<div style="font-weight:700;margin-bottom:2px;">＋ เพิ่มรายการ Payment Cane (Manual)</div>
+    <div style="font-size:12px;color:var(--ink-soft);margin-bottom:10px;">รายการนี้ไม่ผูกกับ Payment Voucher — คีย์ข้อมูลให้ครบ แล้วกด "ส่ง" ในแถวเพื่อเข้าแท็บ "พร้อมส่งเมล" (ส่งผู้บริหารเป็นกลุ่ม)</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;max-height:62vh;overflow:auto;padding-right:4px;">
+      ${f('co','บริษัท *',`<select id="cn-co" style="width:100%;">${cos.map(c=>`<option value="${e(c.code)}">${e(c.code)} · ${e(c.name||'')}</option>`).join('')}</select>`)}
+      ${f('ref','เลข Doc Payment / อ้างอิง (ถ้ามี)')}
+      ${f('payee','ผู้รับโอน *',null,true)}
+      ${f('amt','จำนวนเงิน (บาท) *','<input type="text" inputmode="decimal" id="cn-amt" style="width:100%;">')}
+      ${f('due','Value Date (Due) *','<input type="date" id="cn-due" style="width:100%;">')}
+      ${f('detail','รายละเอียด (ชำระค่า) *',null,true)}
+      ${f('pano','ผู้ขอโอน (บัญชีผู้จ่าย) — เลขที่')}
+      ${f('paown','ผู้ขอโอน — ชื่อบัญชี')}
+      ${f('pyacc','เลขบัญชีผู้รับโอน',null,true)}
+      ${f('corp','Corp ID')}
+      ${f('txn','Transaction ID')}
+      ${f('a1','ผู้อนุมัติ ท่านที่ 1',`<select id="cn-a1" style="width:100%;">${opt}</select>`)}
+      ${f('a2','ผู้อนุมัติ ท่านที่ 2',`<select id="cn-a2" style="width:100%;">${opt}</select>`)}
+      ${f('lkp','ลิงก์ไฟล์ Payment',null,true)}
+      ${f('lkd','ลิงก์เอกสารประกอบ',null,true)}
+    </div>
+    <div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end;"><button class="btn btn-outline" onclick="document.getElementById('debtDlg').remove()">ยกเลิก</button><button class="btn btn-primary" id="cn-ok">บันทึกรายการ</button></div>`, true);
+  setTimeout(()=>{ const b = document.getElementById('cn-ok'); if(b) b.onclick = debtCaneSave_; }, 0);
+}
+async function debtCaneSave_(){
+  const g = k => ((document.getElementById('cn-'+k)||{}).value||'').trim();
+  const amt = parseFloat(g('amt').replace(/,/g,'')), dd = g('due') ? new Date(g('due')+'T00:00:00') : null;
+  if(!g('co')){ showToast('เลือกบริษัท'); return; }
+  if(!g('payee')){ showToast('กรอกผู้รับโอน'); return; }
+  if(!(amt>0)){ showToast('กรอกจำนวนเงินให้ถูกต้อง'); return; }
+  if(!dd || isNaN(dd.getTime())){ showToast('เลือก Value Date (Due)'); return; }
+  if(!g('detail')){ showToast('กรอกรายละเอียด (ชำระค่า)'); return; }
+  if(g('a1') && g('a1')===g('a2')){ showToast('ผู้อนุมัติท่านที่ 1 และ 2 ต้องเป็นคนละท่าน'); return; }
+  const btn = document.getElementById('cn-ok'); if(btn) btn.disabled = true;
+  const res = await apiCall('createDebtManual', { companyCode:g('co'), docPayment:g('ref'), payeeName:g('payee'), amount:String(amt), dueDate:debtFmt_(dd), detail:g('detail'), payerAccountNo:g('pano'), payerAccountOwner:g('paown'), payeeAccount:g('pyacc'), corpId:g('corp'), transactionId:g('txn'), approver1:g('a1'), approver2:g('a2'), linkPayment:g('lkp'), linkDocs:g('lkd') });
+  if(!res || !res.success){ if(btn) btn.disabled = false; showToast(({ forbidden:'คุณไม่มีสิทธิ์เพิ่มรายการ', unknown_action:'ต้อง Deploy Code.gs เวอร์ชันล่าสุดก่อน', company_forbidden:'เพิ่มรายการของบริษัทอื่นไม่ได้' })[res && res.error] || 'เพิ่มรายการไม่สำเร็จ ลองใหม่อีกครั้ง'); return; }
+  state.debtApprovals = state.debtApprovals || []; state.debtApprovals.push(normDebt_(res.debt));
+  const d = document.getElementById('debtDlg'); if(d) d.remove();
+  state.debtBand = 'cane'; state.debtTab = 'todo'; render();
+  showToast('เพิ่มรายการ '+res.debt.id+' แล้ว — ตรวจข้อมูลแล้วกด "ส่ง"');
+}
+function debtMissing_(r){
+  const m = []; if(!String(r.payeeName||'').trim()) m.push('ผู้รับโอน'); if(!String(r.corpId||'').trim()) m.push('Corp ID'); if(!String(r.transactionId||'').trim()) m.push('Transaction ID');
+  if(!r.approver1) m.push('ผู้อนุมัติท่านที่ 1'); if(!r.approver2) m.push('ผู้อนุมัติท่านที่ 2');
+  return m;
+}
+// "ส่ง": over the threshold -> tab พร้อมส่งเมล (grouped round); not over -> mail the two executives right now -> รอผู้บริหารอนุมัติ
+async function debtSubmit(id){
+  const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r || !canEditDebtRow_(r) || r.status!=='รอเจ้าหน้าที่การเงิน') return;
+  if(state.debtExpanded===id){ showToast('กรุณากด "บันทึก" ในฟอร์มกรอกข้อมูลก่อน แล้วค่อยกด "ส่ง"'); return; }
+  const miss = debtMissing_(r);
+  if(miss.length){ showToast('ยังกรอกไม่ครบ: '+miss.join(', ')+' — กด "กรอกข้อมูล" เพื่อกรอกให้ครบก่อน', 5000); return; }
+  if(r.approver1===r.approver2){ showToast('ผู้อนุมัติท่านที่ 1 และ 2 ต้องเป็นคนละท่าน'); return; }
+  const s = debtSettings_(), me = fullName(state.user), now = nowStr(), under = debtBandOf_(r)==='under';
+  const info = (r.payeeName||r.vendorName||'-')+' · '+formatMoney(r.amount)+' บาท\n\n';
+  if(!under){
+    if(!await confirmBox_('ส่งเข้าแท็บ "พร้อมส่งเมล"', info+'รายการนี้จะเข้ารอบส่งเมลรวมถึงผู้บริหาร (ส่งเป็นกลุ่ม)', 'ส่ง', 'approve')) return;
+    const ok = await debtPatch_(r, { status:'พร้อมส่งเมล', historyLog: debtHist_(r, { stage:'การเงินกดส่ง → พร้อมส่งเมล', actor:me, date:now, note:'', action:'fill' }) }, 'ส่งเข้าแท็บ "พร้อมส่งเมล" แล้ว');
+    if(ok) render(); return;
+  }
+  const ex = [debtExecById_(r.approver1), debtExecById_(r.approver2)];
+  if(!ex[0] || !ex[1]){ showToast('ผู้อนุมัติไม่อยู่ในทะเบียนผู้บริหาร กรุณากด "กรอกข้อมูล" เลือกใหม่'); return; }
+  if(s.mailLive && (!ex[0].email || !ex[1].email)){ showToast('ผู้บริหารบางท่านยังไม่มีอีเมลในทะเบียน'); return; }
+  if(!await confirmBox_(s.mailLive ? 'ส่งขออนุมัติผู้บริหารทันที' : 'จำลองส่งขออนุมัติทันที', info+'ยอดไม่เกิน '+debtThLabel_(s.threshold)+' — ส่งเมลถึง '+ex[0].name+' และ '+ex[1].name+' ทันที และย้ายไปแท็บ "รอผู้บริหารอนุมัติ" (ไม่ผ่านแท็บพร้อมส่งเมล)'+(s.mailLive?'':'\n\n(โหมดจำลอง: ไม่ส่งเมลจริง)'), s.mailLive ? 'ส่งเมล' : 'จำลองส่ง', 'approve')) return;
+  const mails = ex.map((x,i)=>{ const token = debtToken_(), p = debtMailParts_([r], x, token);
+    return { to:x.email||'', cc:String(x.ccEmails||'').split(/[;,\s]+/).filter(Boolean).join(','), subject:p.subject, html:p.html, text:p.text, ids:[r.id], slot:i+1, token }; });
+  showBusyOverlay(s.mailLive ? 'กำลังส่งเมล...' : 'กำลังบันทึก...');
+  const res = await apiCall('debtSendMails', { mails, sentBy:me||'' });
+  hideBusyOverlay();
+  if(!res || !res.success){ showToast('ส่งไม่สำเร็จ ลองใหม่อีกครั้ง (อาจต้อง Deploy Apps Script เวอร์ชันล่าสุดก่อน)'); return; }
+  await refreshData({light:true});
+  state.debtTab = 'wait'; render();
+  if(res.failed && res.failed.length){ showToast('ส่งไม่สำเร็จ '+res.failed.length+' ฉบับ: '+res.failed.map(f=>f.to).join(', ')+' — รายการยังอยู่แท็บเดิม', 7000); return; }
+  showToast((res.live ? 'ส่งเมลแล้ว ' : 'จำลองส่งแล้ว ')+res.sent+' ฉบับ — อยู่ในแท็บ "รอผู้บริหารอนุมัติ"');
+  if(!res.live) debtShowTestLinks(id);
 }
 async function debtBack(id){
-  const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r || !canEditDebt_()) return;
+  const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r || !canEditDebtRow_(r)) return;
   const msg = r.status==='ไม่อนุมัติ' ? 'ส่งกลับไปแก้ไขข้อมูล แล้วส่งขออนุมัติใหม่ใช่หรือไม่?' : r.status==='รอผู้บริหารอนุมัติ' ? 'ถอนรายการกลับมาแก้ไข? ลิงก์ในเมลที่ส่งไปแล้วจะใช้ไม่ได้อีก' : 'กลับไปแก้ไขข้อมูลรายการนี้?';
   if(!await confirmBox_('ยืนยัน', r.payeeName+' · '+formatMoney(r.amount)+'\n\n'+msg, 'ยืนยัน', 'approve')) return;
   const me = fullName(state.user), now = nowStr();
@@ -10969,31 +11533,32 @@ async function debtBack(id){
 }
 function debtSkipInfo_(r){ let h = []; try{ h = JSON.parse(r.historyLog||'[]'); }catch(e){} const x = h.filter(z=>z.action==='skip').pop(); return x ? admEsc_(x.actor||'')+'<br>'+admEsc_(String(x.date||'').slice(0,16)) : '-'; }
 async function debtSkip(id){
-  const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r || !canEditDebt_() || r.status!=='รอเจ้าหน้าที่การเงิน') return;
+  const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r || !canEditDebtRow_(r) || r.status!=='รอเจ้าหน้าที่การเงิน') return;
   if(!await confirmBox_('ไม่ส่งขออนุมัติชำระหนี้', (r.payeeName||r.vendorName||'-')+' · '+formatMoney(r.amount)+'\n\nรายการนี้จะย้ายไปแท็บ "ไม่ส่งอนุมัติ" (ไม่ส่งเมลหาผู้บริหาร) ส่งกลับมาได้ภายหลัง', 'ยืนยัน', 'approve')) return;
   const me = fullName(state.user), now = nowStr();
   const ok = await debtPatch_(r, { status:'ไม่ส่งอนุมัติ', historyLog: debtHist_(r, { stage:'การเงินเลือกไม่ส่งขออนุมัติ', actor:me, date:now, note:'', action:'skip' }) }, 'ย้ายไปแท็บ ไม่ส่งอนุมัติ แล้ว');
   if(ok) render();
 }
 async function debtUnskip(id){
-  const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r || !canEditDebt_() || r.status!=='ไม่ส่งอนุมัติ') return;
+  const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r || !canEditDebtRow_(r) || r.status!=='ไม่ส่งอนุมัติ') return;
   if(!await confirmBox_('ส่งกลับรอเจ้าหน้าที่การเงิน', (r.payeeName||r.vendorName||'-')+' · '+formatMoney(r.amount)+'\n\nส่งกลับไปแท็บ "รอเจ้าหน้าที่การเงิน" เพื่อกรอกข้อมูลและส่งขออนุมัติใช่หรือไม่?', 'ยืนยัน', 'approve')) return;
   const me = fullName(state.user), now = nowStr();
   const ok = await debtPatch_(r, { status:'รอเจ้าหน้าที่การเงิน', historyLog: debtHist_(r, { stage:'ส่งกลับรอเจ้าหน้าที่การเงิน (จากไม่ส่งอนุมัติ)', actor:me, date:now, note:'', action:'unskip' }) }, 'ส่งกลับไปแท็บ รอเจ้าหน้าที่การเงิน แล้ว');
   if(ok){ state.debtTab = 'todo'; render(); }
 }
 async function debtDueCheck(id){
-  const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r || !canEditDebt_()) return;
+  const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r || !canEditDebtRow_(r)) return;
   const me = fullName(state.user), now = nowStr();
   if(await debtPatch_(r, { dueChecked:'TRUE', dueCheckedBy:me, dueCheckedDate:now, historyLog: debtHist_(r, { stage:'การเงินตรวจผลอนุมัติก่อนจ่าย', actor:me, date:now, note:'', action:'approve' }) }, 'บันทึกว่าตรวจผลอนุมัติแล้ว')) render();
 }
 /* ---- ready tab: the mail round ---- */
 function debtCompanyOrder_(code){ const i = (state.companies||[]).findIndex(c=>String(c.code)===String(code)); return i<0 ? 999 : i; }
 function debtReadyPlan_(){
-  const win = debtSendWindow_(new Date()), force = !!state.debtForceAll;
-  const elig = r => force || (win.send && (!debtDate_(r.dueDate) || debtDate_(r.dueDate) <= win.until));
+  const cane = debtBand_()==='cane';
+  const win = cane ? debtCaneWindow_(new Date()) : debtSendWindow_(new Date(), debtBandCfg_(debtBand_())), force = !cane && !!state.debtForceAll;
+  const elig = r => cane || force || (win.send && (!debtDate_(r.dueDate) || debtDate_(r.dueDate) <= win.until));
   const groups = {};
-  debtFiltered_(debtMine_().filter(r=>r.status==='พร้อมส่งเมล')).forEach(r=>{
+  debtFiltered_(debtMine_(false, true).filter(r=>r.status==='พร้อมส่งเมล')).forEach(r=>{
     const k = r.approver1+'|'+r.approver2;
     const g = groups[k] || (groups[k] = { a1:r.approver1, a2:r.approver2, rows:[], held:[] });
     (elig(r) ? g.rows : g.held).push(r);
@@ -11007,7 +11572,7 @@ function debtReadyHTML_(){
   const cards = plan.groups.map((g,gi)=>{
     const tot = g.rows.reduce((a,r)=>a+(parseFloat(r.amount)||0), 0);
     const ex1 = debtExecById_(g.a1), ex2 = debtExecById_(g.a2);
-    const tbl = rs => debtGroupBody_(rs, r=>`<tr><td class="mono" style="font-size:11.5px;">${e(r.id)}</td><td>${e(debtCompanyLabel_(r.companyCode))}</td><td>${e(r.payeeName||'-')}</td><td style="max-width:210px;">${e(r.detail||'-')}</td><td style="text-align:right;">${formatMoney(r.amount)}</td><td style="white-space:nowrap;">${e(debtShow_(r.dueDate))}</td><td>${e(debtExecName_(r.approver1))}</td><td>${e(debtExecName_(r.approver2))}</td><td>${e(r.corpId||'-')}</td><td>${e(r.transactionId||'-')}</td><td style="white-space:nowrap;">${debtLinkIcons_(r)}</td><td>${canEditDebt_() ? `<button class="icon-btn edit-icon" title="แก้ไขข้อมูลก่อนถึงรอบส่งเมล" onclick="toggleDebtRow('${e(r.id)}')">${PENCIL_SVG}</button>` : ''}</td></tr>${state.debtExpanded===r.id ? debtFormRow_(r, 12) : ''}`, 12);
+    const tbl = rs => debtGroupBody_(rs, r=>`<tr><td class="mono" style="font-size:11.5px;">${e(r.id)}</td><td>${e(debtCompanyLabel_(r.companyCode))}</td><td>${e(r.payeeName||'-')}</td><td style="max-width:210px;">${e(r.detail||'-')}</td><td style="text-align:right;">${formatMoney(r.amount)}</td><td style="white-space:nowrap;">${e(debtShow_(r.dueDate))}</td><td>${e(debtExecName_(r.approver1))}</td><td>${e(debtExecName_(r.approver2))}</td><td>${e(r.corpId||'-')}</td><td>${e(r.transactionId||'-')}</td><td style="white-space:nowrap;">${debtLinkIcons_(r)}</td><td>${canEditDebtRow_(r) ? `<button class="icon-btn edit-icon" title="แก้ไขข้อมูลก่อนถึงรอบส่งเมล" onclick="toggleDebtRow('${e(r.id)}')">${PENCIL_SVG}</button>` : ''}</td></tr>${state.debtExpanded===r.id ? debtFormRow_(r, 12) : ''}`, 12);
     return `<div style="border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:12px;">
       <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center;">
         <div><b>เมลถึง</b> ${e(ex1?ex1.name:'(ไม่พบ)')} <span style="color:var(--ink-soft);">และ</span> ${e(ex2?ex2.name:'(ไม่พบ)')}<div style="font-size:12px;color:var(--ink-soft);">${g.rows.length} รายการในรอบนี้ · รวม ${formatMoney(tot)} บาท${g.held.length ? ' · รอรอบถัดไป '+g.held.length+' รายการ (ยังไม่ถึงกำหนดส่ง)' : ''}</div></div>
@@ -11019,9 +11584,9 @@ function debtReadyHTML_(){
   }).join('');
   return `<div style="background:var(--surface-2,#f6f7fb);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:13px;">
     <div>📅 วันนี้: ${e(plan.win.reason)}${plan.force ? ' · <b style="color:#b45309;">ส่งทุกรายการที่พร้อม (ข้ามเกณฑ์ Due)</b>' : ''}</div>
-    <div style="font-size:12px;color:var(--ink-soft);margin-top:2px;">ระบบรวมเป็น 1 เมลต่อผู้บริหาร 1 ท่าน (ไม่แยก Company) · ส่งจริงตามรอบ 9:00 / 13:00 วันจันทร์–ศุกร์ เมื่อเปิดใช้การส่งอัตโนมัติ</div>
+    <div style="font-size:12px;color:var(--ink-soft);margin-top:2px;">ระบบรวมเป็น 1 เมลต่อผู้บริหาร 1 ท่าน (ไม่แยก Company) · ${debtBand_()==='cane' ? 'ส่งทุกรายการที่พร้อมส่ง (ไม่กรองตาม Due) · รอบจ่ายตั้งในปฏิทินที่ Admin ▸ ขออนุมัติชำระหนี้' : 'รอบ '+e(debtBandCfg_(debtBand_()).times||'-')+' (ตั้งค่าที่ Admin ▸ ขออนุมัติชำระหนี้)'} · ตอนนี้กดส่งรอบเอง</div>
     ${canEditDebt_() ? `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px;">
-      <label style="font-size:12.5px;"><input type="checkbox" ${plan.force?'checked':''} onchange="state.debtForceAll=this.checked;render();"> ส่งทุกรายการที่พร้อมตอนนี้ (ไม่ดูเกณฑ์ Due)</label>
+      ${debtBand_()==='cane' ? '' : `<label style="font-size:12.5px;"><input type="checkbox" ${plan.force?'checked':''} onchange="state.debtForceAll=this.checked;render();"> ส่งทุกรายการที่พร้อมตอนนี้ (ไม่ดูเกณฑ์ Due)</label>`}
       <button class="btn btn-primary" ${sendable?'':'disabled'} onclick="debtSendRound()">${s.mailLive ? '📧 ส่งเมลรอบนี้' : '🧪 จำลองส่งเมลรอบนี้ (ไม่ส่งจริง)'} (${sendable} รายการ)</button></div>` : ''}
   </div>${cards}`;
 }
@@ -11034,7 +11599,10 @@ function debtMailParts_(rows, ex, token){
   const e = admEsc_, s = debtSettings_();
   const sorted = rows.slice().sort((a,b)=>debtCompanyOrder_(a.companyCode)-debtCompanyOrder_(b.companyCode) || (debtDate_(a.dueDate)||9e15)-(debtDate_(b.dueDate)||9e15));
   const dues = [...new Set(sorted.map(r=>r.dueDate).filter(Boolean))].sort((a,b)=>(debtDate_(a)||0)-(debtDate_(b)||0)).map(debtShow_).filter((x,i,a)=>a.indexOf(x)===i);
-  const subject = 'Sugar Group ขออนุมัติเพื่อชำระเงิน Value Date : '+(dues.length ? (dues.length>1 ? dues[0]+' – '+dues[dues.length-1] : dues[0]) : '-')+' ('+sorted.length+' รายการ)';
+  const isCane = sorted.length>0 && sorted.every(r=>r.kind==='cane'), cc_ = isCane ? debtBandCfg_('cane') : null;
+  const totAll = sorted.reduce((a,r)=>a+(parseFloat(r.amount)||0), 0);
+  const cv = isCane ? { 'ปีการผลิต':debtCaneYear_(cc_), 'วันที่รอบ':(dues.length ? dues.join(', ') : '-'), 'ยอดรวม':(totAll/1e6).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}), 'ยอดรวมบาท':formatMoney(totAll), 'จำนวนรายการ':String(sorted.length) } : null;
+  const subject = isCane ? debtCaneFill_(cc_.subject, cv) : 'Sugar Group ขออนุมัติเพื่อชำระเงิน Value Date : '+(dues.length ? (dues.length>1 ? dues[0]+' – '+dues[dues.length-1] : dues[0]) : '-')+' ('+sorted.length+' รายการ)';
   const th = 'style="border:1px solid #1C6EA4;background:#1C6EA4;color:#fff;padding:4px 6px;text-align:left;font-size:13px;"', td = 'style="border:1px solid #aaa;padding:4px 6px;font-size:13px;vertical-align:top;"';
   const lk = (u,t) => '<a href="'+e(u)+'" style="color:#1d4ed8;">'+t+'</a>';
   const trs = sorted.map(r=>{
@@ -11044,7 +11612,7 @@ function debtMailParts_(rows, ex, token){
   }).join('');
   const total = sorted.reduce((a,r)=>a+(parseFloat(r.amount)||0), 0);
   const btn = (u,t,bg) => '<a href="'+e(u)+'" style="display:inline-block;background:'+bg+';color:#fff;text-decoration:none;padding:9px 18px;border-radius:5px;font-size:14px;margin-right:8px;">'+t+'</a>';
-  const html = '<div style="font-family:Tahoma,Arial,sans-serif;color:#222;">'+
+  let html = '<div style="font-family:Tahoma,Arial,sans-serif;color:#222;">'+
     '<h3 style="color:#1C6EA4;">เรียน '+e(ex.position ? ex.position : ex.name)+'</h3>'+
     '<p>กลุ่มธุรกิจน้ำตาล ขออนุมัติชำระหนี้ ตามรายละเอียด ดังนี้</p>'+
     '<table style="border-collapse:collapse;width:100%;"><thead><tr><th '+th+'>ID</th><th '+th+'>ผู้ขอโอน</th><th '+th+'>ผู้รับโอน</th><th '+th+'>ชำระค่า</th><th '+th+'>จำนวนเงิน (บาท)</th><th '+th+'>Value Date</th><th '+th+'>Corp ID</th><th '+th+'>Transaction ID</th><th '+th+'>Link</th></tr></thead><tbody>'+trs+'</tbody></table>'+
@@ -11053,6 +11621,24 @@ function debtMailParts_(rows, ex, token){
     '<p style="margin-top:14px;">กรุณาเลือกผลการพิจารณา (ค่าตั้งต้น = อนุมัติทั้งหมด และเลือกไม่อนุมัติเป็นรายการได้ในหน้าถัดไป)</p>'+
     '<p>'+btn(debtRespUrl_(token,'all'),'✔ อนุมัติ (ตรวจสอบรายการ)','#1f7a3d')+btn(debtRespUrl_(token,'rej'),'✖ ไม่อนุมัติ / เลือกรายการ','#b91c1c')+'</p>'+
     '<p style="color:#888;font-size:12px;">ลิงก์นี้เป็นของท่านเท่านั้น กรุณาอย่าส่งต่อ</p></div>';
+  if(isCane){
+    const ctr = sorted.map(r=>{
+      const ds = debtDocLinks_(r);
+      const links = [/^https?:\/\//i.test(r.linkPayment||'') ? lk(r.linkPayment,'📎 Payment') : '', ...ds.map((u,i)=>lk(u, ds.length>1 ? '📁 เอกสารประกอบ '+(i+1) : '📁 เอกสารประกอบ'))].filter(Boolean).join('<br>');
+      return '<tr><td '+td+'>'+e(r.id)+'</td><td '+td+'>'+e(r.companyCode)+'</td><td '+td+'>'+e(r.corpId||'')+'</td><td '+td+'>'+e(r.payeeName||r.vendorName)+'</td><td '+td+'>'+e(r.detail||'')+'</td><td '+td+' align="right"><b>'+formatMoney(r.amount)+'</b></td><td '+td+'>'+e(debtShow_(r.dueDate))+'</td><td '+td+'>'+e(r.transactionId||'')+'</td><td '+td+'>'+links+'</td></tr>';
+    }).join('');
+    const statusUrl = (s.appUrl||'').trim() || (location.origin+location.pathname);
+    html = '<div style="font-family:Tahoma,Arial,sans-serif;color:#222;">'+
+      '<p style="margin:0;"><b>เรียน '+e(ex.position ? ex.position : ex.name)+'</b></p><p style="margin:2px 0 12px;"><b>CC ทุกท่านเพื่อทราบ</b></p>'+
+      '<p style="margin:0 0 10px;">'+e(debtCaneFill_(cc_.intro, cv))+'</p>'+
+      '<table style="border-collapse:collapse;width:100%;"><thead><tr><th '+th+'>ID</th><th '+th+'>ผู้ขอโอน</th><th '+th+'>Corp ID</th><th '+th+'>ผู้รับโอน</th><th '+th+'>รายละเอียด</th><th '+th+'>จำนวนเงิน (บาท)</th><th '+th+'>Value Date</th><th '+th+'>Transaction ID</th><th '+th+'>Link เอกสารประกอบ</th></tr></thead><tbody>'+ctr+'</tbody></table>'+
+      '<p style="margin-top:6px;">รวม '+sorted.length+' รายการ · <b>'+formatMoney(totAll)+'</b> บาท</p>'+
+      '<p style="margin:14px 0 2px;"><b>Link สำหรับเช็ค Status :</b> '+lk(statusUrl,'ระบบ E-SIGN (DocFlow)')+'</p>'+
+      '<p style="margin:2px 0;"><b>Link อนุมัติ :</b> '+(s.scbLink ? lk(s.scbLink,'SCB') : '-')+'</p>'+
+      '<p style="margin-top:14px;">กรุณาเลือกผลการพิจารณา (ค่าตั้งต้น = อนุมัติทั้งหมด และเลือกไม่อนุมัติเป็นรายการได้ในหน้าถัดไป)</p>'+
+      '<p>'+btn(debtRespUrl_(token,'all'),'✔ อนุมัติ (ตรวจสอบรายการ)','#1f7a3d')+btn(debtRespUrl_(token,'rej'),'✖ ไม่อนุมัติ / เลือกรายการ','#b91c1c')+'</p>'+
+      '<p style="color:#888;font-size:12px;">ลิงก์นี้เป็นของท่านเท่านั้น กรุณาอย่าส่งต่อ</p></div>';
+  }
   const text = 'เรียน '+(ex.position||ex.name)+'\nขออนุมัติชำระหนี้ '+sorted.length+' รายการ รวม '+formatMoney(total)+' บาท\n\n'+sorted.map(r=>'- '+(r.payeeName||r.vendorName)+' '+formatMoney(r.amount)+' (Value Date '+debtShow_(r.dueDate)+')').join('\n')+'\n\nตอบกลับที่: '+debtRespUrl_(token,'all');
   return { subject, html, text };
 }
@@ -11073,7 +11659,7 @@ async function debtSendRound(){
     if(s.mailLive && (!exs[0].email || !exs[1].email)){ showToast('ผู้บริหารบางท่านยังไม่มีอีเมลในทะเบียน'); return; }
     exs.forEach((ex,i)=>{
       const token = debtToken_(), p = debtMailParts_(g.rows, ex, token);
-      mails.push({ to:ex.email||'', cc:String(ex.ccEmails||'').split(/[;,\s]+/).filter(Boolean).join(','), subject:p.subject, html:p.html, text:p.text, ids:g.rows.map(r=>r.id), slot:i+1, token });
+      mails.push({ to:ex.email||'', cc:debtCc_(ex, g.rows), replyTo:debtReplyTo_(g.rows), subject:p.subject, html:p.html, text:p.text, ids:g.rows.map(r=>r.id), slot:i+1, token });
       links.push({ name:ex.name, slot:i+1, url:debtRespUrl_(token,'all'), n:g.rows.length });
     });
   }
@@ -11102,14 +11688,16 @@ function adminDebtHTML(){
   const rows = execs.map(x=>`<tr><td>${e(x.name)}</td><td>${e(x.position||'')}</td><td>${e(x.email||'')}</td><td style="font-size:12px;">${e(x.ccEmails||'')}</td><td>${(x.active===false||x.active==='false')?'<span style="color:#999;">ปิด</span>':'ใช้งาน'}</td><td style="white-space:nowrap;"><button class="btn btn-sm btn-outline" onclick="debtExecEditOpen('${e(x.id)}')">แก้ไข</button> <button class="btn btn-sm btn-outline" onclick="debtExecDelete('${e(x.id)}')">ลบ</button></td></tr>`).join('') || '<tr><td colspan="6" style="color:var(--ink-soft);text-align:center;padding:14px;">ยังไม่มีรายชื่อผู้บริหาร</td></tr>';
   return `<div class="card">
     <div class="eyebrow">Admin · ขออนุมัติชำระหนี้</div>
-    <h3 style="margin-top:4px;">ตั้งค่าระบบขออนุมัติชำระหนี้ (Vendor เกินเกณฑ์)</h3>
+    <h3 style="margin-top:4px;">ตั้งค่าระบบขออนุมัติชำระหนี้ (เกณฑ์แยก ไม่เกิน/เกิน)</h3>
     <div class="form-grid">
       <div class="field full"><label style="display:flex;gap:8px;align-items:center;"><input type="checkbox" id="debt-s-enabled" ${s.enabled?'checked':''}> <b>เปิดใช้งานระบบนี้</b> <span style="font-weight:400;color:var(--ink-soft);font-size:12px;">ปิดอยู่ = ผู้ใช้อื่นไม่เห็นเมนู และไม่สร้างคำขอใหม่อัตโนมัติ (Admin ยังเห็นเมนูเพื่อทดสอบ)</span></label></div>
       <div class="field"><label>เกณฑ์ยอดต่อ Vendor (บาท, Net)</label><input type="text" id="debt-s-th" value="${e(formatMoney(s.threshold))}" inputmode="decimal"></div>
       <div class="field"><label>ชื่อผู้ส่งที่แสดงในเมล</label><input type="text" id="debt-s-sender" value="${e(s.senderName)}"></div>
       <div class="field full"><label>ลิงก์เข้าระบบ SCB (แสดงในเมล)</label><input type="url" id="debt-s-scb" value="${e(s.scbLink)}"></div>
       <div class="field full"><label>URL ของระบบนี้ (ใช้ทำลิงก์ปุ่มอนุมัติในเมล) <span style="font-weight:400;color:var(--ink-soft);">เว้นว่าง = ใช้ ${e(location.origin+location.pathname)}</span></label><input type="url" id="debt-s-app" value="${e(s.appUrl)}" placeholder="https://paopaopape.github.io/..."></div>
-      <div class="field full"><label>วันหยุดที่ไม่ส่งเมล (วันละบรรทัด รูปแบบ ปปปป-ดด-วว เช่น 2026-12-31) · เสาร์–อาทิตย์ไม่ส่งอยู่แล้ว</label><textarea id="debt-s-hol" rows="3">${e(s.holidays.join('\n'))}</textarea></div>
+      <div class="field full"><label>ตรวจหลักฐานซ้ำเมื่อการเงิน "บันทึกผลแทนผู้บริหาร" (ผู้บริหารตอบทางเมล Reply)</label><select id="debt-s-mr"><option value="over" ${s.manualRecheck==='over'?'selected':''}>เฉพาะกลุ่มเกินเกณฑ์ — ต้องให้หัวหน้าแผนกการเงิน/ผู้อนุมัติการเงินยืนยัน (แนะนำ)</option><option value="both" ${s.manualRecheck==='both'?'selected':''}>ทั้งสองกลุ่ม — ต้องมีผู้ยืนยันทุกรายการ</option><option value="none" ${s.manualRecheck==='none'?'selected':''}>ไม่ต้องตรวจซ้ำ — มีผลทันที (ยังต้องแนบลิงก์หลักฐาน)</option></select></div>
+      ${debtBandSettingsHTML_('over','Payment เกิน '+debtThLabel_(s.threshold))}
+      ${debtBandSettingsHTML_('cane','Payment Cane')}
       <div class="field full"><label style="display:flex;gap:8px;align-items:center;"><input type="checkbox" id="debt-s-live" ${s.mailLive?'checked':''}> <b>ส่งเมลจริงถึงผู้บริหาร</b> <span style="font-weight:400;color:var(--ink-soft);font-size:12px;">ไม่ติ๊ก = โหมดจำลอง (ทำทุกขั้นตอนแต่ไม่ส่งเมลออกไป)</span></label></div>
     </div>
     <button class="btn btn-primary" onclick="debtSaveSettings()">💾 บันทึกการตั้งค่า</button>
@@ -11137,13 +11725,23 @@ async function debtSaveSettings(){
   if(!isAdmin()) return;
   const g = id => document.getElementById(id);
   const th = parseFloat(String(g('debt-s-th').value).replace(/,/g,'')); if(!(th>0)){ showToast('เกณฑ์ยอดต้องเป็นตัวเลขมากกว่า 0'); return; }
-  const hol = g('debt-s-hol').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-  const bad = hol.find(x=>!/^\d{4}-\d{2}-\d{2}$/.test(x)); if(bad){ showToast('รูปแบบวันหยุดไม่ถูกต้อง: '+bad+' (ต้องเป็น ปปปป-ดด-วว เช่น 2026-12-31)', 5000); return; }
-  const v = { enabled:g('debt-s-enabled').checked, threshold:th, senderName:g('debt-s-sender').value.trim(), scbLink:g('debt-s-scb').value.trim(), appUrl:g('debt-s-app').value.trim(), holidays:hol, mailLive:g('debt-s-live').checked };
+  const bands = {}, mailRe = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+  { const cal = {}, d = state.caneDraft; const timeRe = /^\d{1,2}:\d{2}$/;
+    if(d) for(const ymd of Object.keys(d)){ const t = String(d[ymd].times||'').trim(); const bad = t.split(',').map(x=>x.trim()).filter(Boolean).find(x=>!timeRe.test(x)); if(!t || bad){ showToast('เวลาส่งเมลของรอบ '+ymd+' ไม่ถูกต้อง (ใช้รูปแบบ 09:00, 13:00)', 5000); return; } cal[ymd] = { times:t.split(',').map(x=>x.trim()).filter(Boolean).join(', '), note:String(d[ymd].note||'').trim() }; }
+    const gm = debtMailList_(g('debt-cane-gm').value), badM = gm.find(x=>!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)); if(badM){ showToast('อีเมลกลุ่มไม่ถูกต้อง: '+badM, 5000); return; }
+    bands.cane = { calendar:cal, year:g('debt-cane-year').value.trim(), times:g('debt-cane-times').value.trim(), subject:g('debt-cane-subj').value.trim(), intro:g('debt-cane-intro').value.trim(), groupMail:gm.join(', ') }; }
+  for(const k of ['over']){
+    const hol = g('debt-'+k+'-hol').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+    const bad = hol.find(x=>!/^\d{4}-\d{2}-\d{2}$/.test(x)); if(bad){ showToast('รูปแบบวันหยุดไม่ถูกต้อง: '+bad+' (ต้องเป็น ปปปป-ดด-วว เช่น 2026-12-31)', 5000); return; }
+    const gm = debtMailList_(g('debt-'+k+'-gm').value), badM = gm.find(x=>!mailRe.test(x)); if(badM){ showToast('อีเมลกลุ่มไม่ถูกต้อง: '+badM, 5000); return; }
+    const days = {}; for(let d=0; d<7; d++) days[d] = { send:g('debt-'+k+'-send-'+d).checked, add:Math.max(0, Math.min(30, parseInt(g('debt-'+k+'-add-'+d).value,10)||0)) };
+    bands[k] = { times:g('debt-'+k+'-times').value.trim(), days, groupMail:gm.join(', '), holidays:hol };
+  }
+  const v = { manualRecheck:g('debt-s-mr').value, bands, groupMail:bands.over.groupMail, enabled:g('debt-s-enabled').checked, threshold:th, senderName:g('debt-s-sender').value.trim(), scbLink:g('debt-s-scb').value.trim(), appUrl:g('debt-s-app').value.trim(), holidays:bands.over.holidays, mailLive:g('debt-s-live').checked };
   if(v.mailLive && !await confirmBox_('เปิดการส่งเมลจริง', 'ต่อจากนี้เมื่อกดส่งรอบ ระบบจะส่งเมลถึงผู้บริหารจริงตามทะเบียน\n\nยืนยันเปิดใช้ใช่หรือไม่?', 'เปิดส่งจริง', 'approve')) return;
   showBusyOverlay('กำลังบันทึก...');
   const ok = await debtSaveAppSetting_('debtSettings', JSON.stringify(v));
-  hideBusyOverlay(); showToast(ok ? 'บันทึกการตั้งค่าเรียบร้อย' : 'บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง'); render();
+  hideBusyOverlay(); if(ok) state.caneDraft = null; showToast(ok ? 'บันทึกการตั้งค่าเรียบร้อย' : 'บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง'); render();
 }
 async function debtExecSave(id){
   const g = k => document.getElementById('debt-x-'+k);
@@ -11367,7 +11965,7 @@ function regRows_(){
   docs.slice().reverse().forEach(d=>{
     let ls = parseSapLines(d).filter(l=>l && (l.fiDoc || l.docSAP || l.text || l.vendor || Number(l.net) || Number(l.base)));
     const synthetic = !ls.length;
-    if(synthetic) ls = [{ subId:'', fiDoc:d.docSAP||'', webDocNo:d.webDocNo||'', text:'', vendorName:d.vendorName||'', taxCode:d.taxCode||'', net:Number(d.netAmount)||0, base:Number(d.baseAmount)||0, vat:Number(d.vatAmount)||0 }];
+    if(synthetic) ls = [{ subId:'', fiDoc:d.docSAP||'', webDocNo:d.webDocNo||'', text:d.sapText||'', vendorName:d.vendorName||'', taxCode:d.taxCode||'', net:Number(d.netAmount)||0, base:Number(d.baseAmount)||0, vat:Number(d.vatAmount)||0, wht:Number(d.whtAmount)||0 }];
     const keys = ls.map((l,i)=>String(l.subId || (d.id+'-'+(i+1))));
     ls.forEach((l,i)=>{
       const key = keys[i], rg = reg[key] || {};
@@ -11389,6 +11987,11 @@ function regAgingCell_(n){
   return '<span style="color:var(--ink-soft);">'+n+'</span><div style="font-size:10.5px;color:var(--ink-soft);">อีก '+(-n)+' วัน</div>';
 }
 const REG_AGING_BUCKETS_ = [['notdue','ยังไม่ถึง Due',n=>n<0],['b30','ไม่เกิน 30 วัน',n=>n>=0&&n<=30],['b60','31 - 60 วัน',n=>n>=31&&n<=60],['b90','61 - 90 วัน',n=>n>=61&&n<=90],['b180','91 - 180 วัน',n=>n>=91&&n<=180],['b180p','มากกว่า 6 เดือน (>180 วัน)',n=>n>180]];
+// same rule as the approval summary: SAP line Text first (PO: prefix, WHT suffix); empty -> the document name typed when sending
+function regText_(r){
+  const tx = poTextOf_(poNoOf_(r.d), r.l.text||r.d.docName||'');
+  return (tx||'-') + whtTextSuffix_({ base:Number(r.l.base)||0, wht:Number(r.l.wht)||0 }, tx);
+}
 function regFiltered_(rows){
   const s = state.regSearch || {}, has = (t,q)=>!q || String(t||'').toLowerCase().includes(String(q).trim().toLowerCase());
   return rows.filter(r=>
@@ -11396,6 +11999,7 @@ function regFiltered_(rows){
     has(r.docSap+' '+(r.d.docPayment||'')+' '+(r.l.webDocNo||''), s.sap) &&
     has((r.d.docName||'')+' '+(r.l.text||'')+' '+(r.l.vendorName||r.d.vendorName||'')+' '+(r.l.vendor||r.d.vendor||''), s.name) &&
     has(r.storageNo, s.store) &&
+    has(poNoOf_(r.d), s.po) &&
     (!s.type || r.d.docType===s.type) &&
     (!s.acct || String(r.d.accountantBy||'')===s.acct) &&
     (!s.aging || (function(){ const n = regAging_(normalizeDateOnly(r.d.dueDate)); const b = REG_AGING_BUCKETS_.find(x=>x[0]===s.aging); return n!=null && !!b && b[2](n); })()) &&
@@ -11437,7 +12041,7 @@ function registerHTML(){
       <td style="${tdTop}">${store}</td>
       <td class="mono" style="${tdTop}font-size:11.5px;">${e(r.docSap||'-')}</td>
       <td class="mono" style="${tdTop}font-size:11.5px;">${e(d.docPayment||'-')}</td>
-      <td style="${tdTop}max-width:260px;">${e(d.docName||'-')}${r.l.text?`<div style="font-size:11px;color:var(--ink-soft);">${e(String(r.l.text).slice(0,70))}</div>`:''}</td>
+      <td style="${tdTop}max-width:300px;">${e(regText_(r))}${(r.l.text && d.docName)?`<div style="font-size:11px;color:var(--ink-soft);">${e(String(d.docName).slice(0,70))}</div>`:''}</td>
       <td style="${tdTop}white-space:nowrap;"><b>${e(regTaxLabel_(r.tax))}</b>${tick?'<br>'+tick:''}</td>
       <td style="${tdTop}white-space:nowrap;">${e(normalizeDateOnly(d.dueDate)||'-')}</td>
       <td style="${tdTop}text-align:center;white-space:nowrap;">${regAgingCell_(regAging_(normalizeDateOnly(d.dueDate)))}</td>
@@ -11458,11 +12062,12 @@ function registerHTML(){
       <button class="btn btn-sm btn-outline" onclick="regExport()" title="ส่งออกตามตัวกรองปัจจุบัน">⬇ Excel</button>
       ${!can ? '<span style="font-size:12px;color:var(--ink-soft);">ดูได้อย่างเดียว — นักบัญชีและ Admin เป็นผู้กรอก</span>' : ''}
     </div>
-    <div class="filter-bar" style="display:grid;grid-template-columns:1fr 1.3fr 1.5fr 1fr 1fr 1.2fr 1.1fr 1fr auto;gap:8px;align-items:end;margin-bottom:10px;">
+    <div class="filter-bar" style="display:grid;grid-template-columns:1fr 1.2fr 1.4fr 1fr 1fr 1fr 1.2fr 1.1fr 1fr auto;gap:8px;align-items:end;margin-bottom:10px;">
       <div class="field" style="margin:0;"><label>ID</label>${inp('id','เช่น D036')}</div>
       <div class="field" style="margin:0;"><label>SAP / Doc Payment</label>${inp('sap','เลขเอกสาร')}</div>
       <div class="field" style="margin:0;"><label>ชื่อเอกสาร / Vendor</label>${inp('name','ค้นหา…')}</div>
       <div class="field" style="margin:0;"><label>เลขที่จัดเก็บ</label>${inp('store','75/…')}</div>
+      <div class="field" style="margin:0;"><label>เลข PO</label>${inp('po','เช่น 4500123456')}</div>
       <div class="field" style="margin:0;"><label>ประเภท</label><select onchange="setRegSearch('type',this.value)"><option value="">ทั้งหมด</option>${types.map(t=>`<option value="${e(t.key)}" ${s.type===t.key?'selected':''}>${e(t.label)}</option>`).join('')}</select></div>
       <div class="field" style="margin:0;"><label>นักบัญชี</label><select onchange="setRegSearch('acct',this.value)"><option value="">ทั้งหมด</option>${me && accts.includes(me) ? `<option value="${e(me)}" ${s.acct===me?'selected':''}>★ ของฉัน (${e(me)})</option>` : ''}${accts.filter(a=>a!==me).map(a=>`<option value="${e(a)}" ${s.acct===a?'selected':''}>${e(a)}</option>`).join('')}</select></div>
       <div class="field" style="margin:0;"><label>Aging (นับจาก Due)</label><select onchange="setRegSearch('aging',this.value)"><option value="">ทั้งหมด</option>${REG_AGING_BUCKETS_.map(b=>`<option value="${b[0]}" ${s.aging===b[0]?'selected':''}>${b[1]}</option>`).join('')}</select></div>
@@ -11470,7 +12075,7 @@ function registerHTML(){
       <button class="btn btn-sm btn-outline" onclick="clearRegSearch()">ล้างตัวกรอง</button>
     </div>
     <div style="font-size:12px;color:var(--ink-soft);margin-bottom:6px;">แสดง ${shown.length} จาก ${rows.length} บรรทัด (ทั้งหมด ${all.length}) · เอกสารที่ผ่านนักบัญชีแล้ว (รอผู้ตรวจสอบ → Complete) · ประเภทที่ตั้งว่า "ไม่แสดงในทะเบียนคุม" ไม่นำมาแสดง</div>
-    <div class="reg-scroll"><table class="data"><thead><tr><th>ID</th><th>ประเภท</th><th>เลขที่จัดเก็บ (75)</th><th>Document SAP</th><th>Doc Payment</th><th>ชื่อเอกสาร</th><th>Tax Inv./Rec Inv.</th><th>Due ชำระเงิน</th><th style="text-align:center;" title="จำนวนวันนับจากวันที่ Due ชำระเงิน ถึงวันนี้ (ตัวเลขบวก = เลย Due มาแล้วกี่วัน)">Aging (วัน)</th><th style="text-align:right;">Net Amt</th><th>สร้างโดย</th><th>นักบัญชี</th><th>ผู้ตรวจสอบ</th><th>ผู้อนุมัติ</th><th>Link</th></tr></thead>
+    <div class="reg-scroll"><table class="data"><thead><tr><th>ID</th><th>ประเภท</th><th>เลขที่จัดเก็บ (75)</th><th>Document SAP</th><th>Doc Payment</th><th>Text <span style="font-weight:400;text-transform:none;">/ ชื่อเอกสาร</span></th><th>Tax Inv./Rec Inv.</th><th>Due ชำระเงิน</th><th style="text-align:center;" title="จำนวนวันนับจากวันที่ Due ชำระเงิน ถึงวันนี้ (ตัวเลขบวก = เลย Due มาแล้วกี่วัน)">Aging (วัน)</th><th style="text-align:right;">Net Amt</th><th>สร้างโดย</th><th>นักบัญชี</th><th>ผู้ตรวจสอบ</th><th>ผู้อนุมัติ</th><th>Link</th></tr></thead>
     <tbody>${trs || '<tr class="empty-row"><td colspan="15">ไม่พบรายการ</td></tr>'}</tbody></table></div>
     ${rows.length>shown.length ? `<div style="text-align:center;margin-top:10px;"><button class="btn btn-outline" onclick="regMore()">แสดงเพิ่ม (เหลือ ${rows.length-shown.length})</button></div>` : ''}
   </div>`;
@@ -11503,8 +12108,8 @@ async function regSaveTax(key, on){
 function regExport(){
   if(typeof XLSX==='undefined'){ showToast('โหลดไลบรารี Excel ไม่สำเร็จ ลองรีเฟรชหน้าเว็บ'); return; }
   const rows = regFiltered_(regRows_());
-  const aoa = [['ID','ประเภท','เลขที่จัดเก็บ (75)','Document SAP','Doc Payment','ชื่อเอกสาร','Tax','ได้รับใบกำกับจริง','วันที่ได้รับ','Due ชำระเงิน','Aging (วัน)','Net Amt','สร้างโดย','นักบัญชี','ผู้ตรวจสอบ','ผู้อนุมัติ','Link เอกสาร','Link Payment']]
-    .concat(rows.map(r=>[r.sid, docTypeInfo(r.d.docType).label, r.storageNo, r.docSap, r.d.docPayment||'', r.d.docName||'', r.tax, r.tax==='D7' ? (r.taxRecv?'ได้รับแล้ว':'รอใบกำกับ') : '', r.taxRecvDate||'', normalizeDateOnly(r.d.dueDate)||'', regAging_(normalizeDateOnly(r.d.dueDate)), r.net, r.d.createdBy||'', r.d.accountantBy||'', r.d.reviewerBy||'', [r.d.approverBy,r.d.approver2By,r.d.approver3By].filter(Boolean).join(', '), r.d.linkFile||'', r.d.docPaymentLink||'']));
+  const aoa = [['ID','ประเภท','เลขที่จัดเก็บ (75)','Document SAP','Doc Payment','เลข PO','Text','ชื่อเอกสาร','Tax','ได้รับใบกำกับจริง','วันที่ได้รับ','Due ชำระเงิน','Aging (วัน)','Net Amt','สร้างโดย','นักบัญชี','ผู้ตรวจสอบ','ผู้อนุมัติ','Link เอกสาร','Link Payment']]
+    .concat(rows.map(r=>[r.sid, docTypeInfo(r.d.docType).label, r.storageNo, r.docSap, r.d.docPayment||'', poNoOf_(r.d), regText_(r), r.d.docName||'', r.tax, r.tax==='D7' ? (r.taxRecv?'ได้รับแล้ว':'รอใบกำกับ') : '', r.taxRecvDate||'', normalizeDateOnly(r.d.dueDate)||'', regAging_(normalizeDateOnly(r.d.dueDate)), r.net, r.d.createdBy||'', r.d.accountantBy||'', r.d.reviewerBy||'', [r.d.approverBy,r.d.approver2By,r.d.approver3By].filter(Boolean).join(', '), r.d.linkFile||'', r.d.docPaymentLink||'']));
   const ws = XLSX.utils.aoa_to_sheet(aoa), wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'ทะเบียนคุมเอกสาร');
   XLSX.writeFile(wb, 'ทะเบียนคุมเอกสาร_'+new Date().toISOString().slice(0,10)+'.xlsx');
 }
