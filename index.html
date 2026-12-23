@@ -385,6 +385,7 @@ let state = {
   dashGroupBy:'none',
   approvalSearch:{type:'', name:'', due:'', createdBy:'', id:'', sap:'', vendor:''},
   approvalCompany:'all',
+  year:(function(){ try{ var y=localStorage.getItem('dfYear'), on=localStorage.getItem('dfYearOn'); var cur=String(new Date().getFullYear()); if(y && on===cur) return y; }catch(e){} return String(new Date().getFullYear()); })(),
   paymentSearch:{type:'', name:'', due:'', createdBy:''},
   paymentCompany:'all',
   vendorAdminCo:'all', paymentAccounts:[], paymentAccountNo:'', paymentSelected:[], receiveSelected:[], receiveDocSap:'', reportReceiveCompany:'all', reportReceiveSearch:{rv:'',by:'',from:'',to:''}, paymentDocNumber:'', paymentDocLink:'', paymentHistoryEditId:null,
@@ -421,6 +422,69 @@ function displayId(id){
 function docSeqNum(id){
   const m = String(id||'').match(/D(\d+)/);
   return m ? parseInt(m[1],10) : NaN;
+}
+
+/* ============ YEAR FILTER (global, calendar year of the Due date) ============
+   One selection for the whole system (state.year = "2026" | "all", shown as พ.ศ.). A document belongs to the year of its
+   Due date (falls back to the created date). Work still in flight is NEVER hidden by the year, so a bill left over from
+   December keeps showing in January; only finished items and the reports follow the year. */
+function normYear_(y){ return y>2400 ? y-543 : y; }
+function yearOfStr_(v){
+  const s = String(v==null?'':v).trim(); if(!s) return null;
+  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})T/);
+  if(m){ const t = new Date(s); if(!isNaN(t.getTime())) return normYear_(t.getFullYear()); }
+  m = s.match(/^(\d{4})-\d{1,2}-\d{1,2}/); if(m) return normYear_(+m[1]);
+  m = s.match(/^\d{1,2}[\/\-]\d{1,2}[\/\-](\d{4})/); if(m) return normYear_(+m[1]);
+  return null;
+}
+function docYear_(d){ if(!d) return null; const y = yearOfStr_(d.dueDate); return y!=null ? y : yearOfStr_(d.createdDate); }
+/* keep: true = keep documents still in flow (not Complete/cancelled); function = custom "always show" test */
+function yearFilter_(list, keep){
+  if(!state.year || state.year==='all') return list;
+  const y = +state.year, kf = keep===true ? isPendingDoc_ : (typeof keep==='function' ? keep : null);
+  return list.filter(d=>{ if(kf && kf(d)) return true; const dy = docYear_(d); return dy===null || dy===y; });
+}
+function pvYearOk_(v){
+  if(!state.year || state.year==='all') return true;
+  if(!pvClosed_(v)) return true;
+  const y = +state.year, ds = pvDocIds(v).map(id=>state.documents.find(x=>x.id===id)).filter(Boolean);
+  if(ds.length) return ds.some(d=>{ const dy = docYear_(d); return dy===null || dy===y; });
+  const cy = yearOfStr_(v.createdDate); return cy===null || cy===y;
+}
+function debtRowYearOk_(r){
+  if(!state.year || state.year==='all') return true;
+  if(r.status===DEBT_STATUS_.todo || r.status===DEBT_STATUS_.rev || r.status===DEBT_STATUS_.ready || r.status===DEBT_STATUS_.wait) return true;   // still open
+  const dy = yearOfStr_(r.dueDate); return dy===null || dy===+state.year;
+}
+function yearOptions_(){
+  const ys = new Set([new Date().getFullYear()]);
+  (state.documents||[]).forEach(d=>{ const y = docYear_(d); if(y) ys.add(y); });
+  (state.debtApprovals||[]).forEach(r=>{ const y = yearOfStr_(r.dueDate); if(y) ys.add(y); });
+  if(state.year && state.year!=='all') ys.add(+state.year);
+  return Array.from(ys).sort((a,b)=>b-a);
+}
+/* inline = compact label+select for filter bars; default = dark company-header style */
+function yearSelectHTML_(inline){
+  const opts = yearOptions_().map(y=>`<option value="${y}" ${String(state.year)===String(y)?'selected':''}>${y+543}</option>`).join('');
+  const sel = `<select class="year-select" style="width:auto;min-width:96px;" onchange="setYear_(this.value)" title="ปีนับจากวัน Due ชำระเงิน (ปีปฏิทิน) — งานที่ยังค้างอยู่ในขั้นตอนจะแสดงเสมอทุกปี"><option value="all" ${state.year==='all'?'selected':''}>ทุกปี</option>${opts}</select>`;
+  return inline ? `<label style="font-size:12px;">ปี (พ.ศ.) ${sel}</label>` : `<label style="margin-left:18px;">ปี (พ.ศ.)</label>${sel}`;
+}
+function setYear_(v){
+  state.year = v==='all' ? 'all' : String(v);
+  try{ localStorage.setItem('dfYear', state.year); localStorage.setItem('dfYearOn', String(new Date().getFullYear())); }catch(e){}
+  state.expandedRow = null; state.dashPage = 1; state.debtExpanded = null;
+  render();
+}
+/* Doc Payment numbers come from SAP and can repeat in a later year, so a payment batch is identified by
+   Doc Payment + company + the year it was paid (never by the number alone). */
+const payYear_ = d => { const y = yearOfStr_(d && d.paymentDate); return y==null ? '' : String(y); };
+const batchKey_ = d => String(d.docPayment)+'|'+String(d.companyCode||'')+'|'+payYear_(d);
+const sameBatchDoc_ = (d, dp, co, yr) => String(d.docPayment)===String(dp) && (!co || String(d.companyCode)===String(co)) && (!yr || payYear_(d)===String(yr));
+function pvOfBatch_(dp, co, yr, noCancelled){
+  const base = state.paymentVouchers.filter(v=>String(v.docPayment)===String(dp) && (!co || String(v.companyCode)===String(co)) && !(noCancelled && v.status==='ยกเลิก'));
+  if(!yr) return base[0] || null;
+  const ids = new Set(state.documents.filter(d=>sameBatchDoc_(d, dp, co, yr)).map(d=>d.id));
+  return base.find(v=>{ const di = pvDocIds(v); return di.some(i=>ids.has(i)) || String(yearOfStr_(v.createdDate))===String(yr); }) || null;
 }
 
 // ---- Aging (display only, nothing stored): days since the document was created, for documents still in the flow
@@ -3120,7 +3184,7 @@ function trailHTML(doc){
     // skipFinance shortcut) or legacy data from before this feature shows no extra badge.
     let pvBadge = '';
     if(doc.docPayment){
-      const pv = state.paymentVouchers.find(v=>String(v.docPayment)===String(doc.docPayment) && String(v.companyCode)===String(doc.companyCode));
+      const pv = pvOfBatch_(doc.docPayment, doc.companyCode, payYear_(doc));
       if(pv){
         pvBadge = pvClosed_(pv)
           ? ` <span class="status-pill" style="background:#E6F4EA;color:#1E7D32;font-size:10px;" title="ปิดรอบ Payment สมบูรณ์แล้ว">✓ ปิดรอบ Payment</span>`
@@ -3374,6 +3438,7 @@ function dashboardHTML(){
     }
   }
   if(state.dashCompany!=='all') docs = docs.filter(d=>d.companyCode===state.dashCompany);
+  docs = yearFilter_(docs, true);
   const companyOpts = userCompanyOptions();
   const companyHeader = `
   <div class="company-header">
@@ -3382,6 +3447,7 @@ function dashboardHTML(){
       <option value="all" ${state.dashCompany==='all'?'selected':''}>ทุกบริษัท</option>
       ${companyOpts.map(c=>`<option value="${c.code}" ${state.dashCompany===c.code?'selected':''}>${c.code} — ${c.name}</option>`).join('')}
     </select>
+    ${yearSelectHTML_()}
     <span style="font-size:11.5px;color:#C9C2AC;">เลือกบริษัทเพื่อดูเอกสารทีละบริษัท</span>
   </div>`;
   const count = s => docs.filter(d=>d.status===s).length;
@@ -3879,7 +3945,7 @@ function saOwnDraftBadgeHTML_(){
 function submitApproveOwnHTML(){ return state.saMode==='form' ? saOwnFormHTML_() : saOwnListHTML_(); }
 function saMyDocs_(){
   const me = fullName(state.user);
-  return (state.documents||[]).filter(d=>String(d.createdBy||'')===me && d.status!=='ยกเลิก').sort((a,b)=>String(b.id).localeCompare(String(a.id), undefined, {numeric:true})).slice(0,60);
+  return yearFilter_((state.documents||[]).filter(d=>String(d.createdBy||'')===me && d.status!=='ยกเลิก'), true).sort((a,b)=>String(b.id).localeCompare(String(a.id), undefined, {numeric:true})).slice(0,60);
 }
 function saDocKind_(d){ return /^ตีกลับ/.test(d.status||'') ? 'rej' : (d.status==='Complete' ? 'ok' : 'wait'); }
 function saOwnSetTab(t){ state.saTab = t; render(); }
@@ -3927,7 +3993,7 @@ function saOwnListHTML_(){
     <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end;justify-content:space-between;">
       <div><div class="eyebrow">SELF-APPROVE · บัญชี</div><h3 style="margin:2px 0 4px;">ส่งเอกสาร (บัญชี)</h3>
         <div class="helper" style="margin:0;">คีย์เอกสารแล้วบันทึกร่างไว้ก่อนได้ — ร่างเห็นเฉพาะคุณ ยังไม่เข้ากระบวนการอนุมัติจนกว่าจะกดส่ง</div></div>
-      <button type="button" class="btn btn-primary" onclick="saOwnOpenNew()">＋ เพิ่มเอกสาร</button>
+      <div style="display:flex;gap:12px;align-items:flex-end;">${yearSelectHTML_(true)}<button type="button" class="btn btn-primary" onclick="saOwnOpenNew()">＋ เพิ่มเอกสาร</button></div>
     </div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin:16px 0;">
       ${card('draft','ร่างที่ยังไม่ส่ง', staleN ? 'ใบ · <b style="color:#8a3a00;">ค้างเกิน 3 วัน '+staleN+' ใบ</b>' : 'ใบ','#9a6700')}
@@ -5011,7 +5077,7 @@ function ewfValidate_(parsed, formCompany){
     if(l.wType && l.wType!=='EXPENSE') l.issues.push({level:'warn', text:'ประเภท '+l.wType+' ไม่ใช่ EXPENSE'});
     if(l.net < 0) l.issues.push({level:'warn', text:'ยอดสุทธิติดลบ'});
     const key = l.fi+'|'+l.web;
-    if(existing[key]) l.issues.push({level:'warn', text:'FI Doc + Web Doc นี้มีอยู่ในเอกสาร '+displayId(existing[key])+' แล้ว อาจซ้ำ'});
+    if(existing[key]){ const ed = state.documents.find(x=>x.id===existing[key]), ey = ed ? docYear_(ed) : null; l.issues.push({level:'warn', text:'FI Doc + Web Doc นี้มีอยู่ในเอกสาร '+displayId(existing[key])+(ey ? ' (Due ปี '+(ey+543)+')' : '')+' แล้ว อาจซ้ำ — เลข SAP ซ้ำข้ามปีได้ ถ้าเป็นคนละปีให้ตรวจสอบก่อนนำเข้า'}); }
     const k2 = key+'|'+(l.sapDate||'').slice(0,4);
     if(seen[k2]) l.issues.push({level:'warn', text:'ซ้ำกับแถว '+seen[k2]+' ในไฟล์เดียวกัน'}); else seen[k2] = l.row;
     if(l.co) coms.add(l.co);
@@ -5412,6 +5478,7 @@ function trackingHTML(){
       <option value="all" ${state.trackingCompany==='all'?'selected':''}>ทุกบริษัท</option>
       ${companyOpts.map(c=>`<option value="${c.code}" ${state.trackingCompany===c.code?'selected':''}>${c.code} — ${c.name}</option>`).join('')}
     </select>
+    ${yearSelectHTML_()}
     <span style="font-size:11.5px;color:#C9C2AC;">เลือกบริษัทเพื่อดูเอกสารทีละบริษัท</span>
   </div>`;
 
@@ -5423,6 +5490,7 @@ function trackingHTML(){
     scoped = scoped.filter(d=>state.user.companyCodes.includes(d.companyCode));
   }
   if(state.trackingCompany!=='all') scoped = scoped.filter(d=>d.companyCode===state.trackingCompany);
+  scoped = yearFilter_(scoped, d=>trackingStatusOf(d)!=='complete');
 
   const s = state.trackingSearch;
   const counts = { none:0, partial:0, complete:0 };
@@ -5562,6 +5630,7 @@ function printTrackingRegister(){
     scoped = scoped.filter(d=>state.user.companyCodes.includes(d.companyCode));
   }
   if(state.trackingCompany!=='all') scoped = scoped.filter(d=>d.companyCode===state.trackingCompany);
+  scoped = yearFilter_(scoped, d=>trackingStatusOf(d)!=='complete');
   const s = state.trackingSearch;
   let list = scoped.slice();
   if(s.type) list = list.filter(d=>d.docType===s.type);
@@ -7442,6 +7511,7 @@ function paymentApprovalHTML(){
       <option value="all" ${state.pvCompany==='all'?'selected':''}>ทุกบริษัท</option>
       ${companyOpts.map(c=>`<option value="${c.code}" ${state.pvCompany===c.code?'selected':''}>${c.code} — ${c.name}</option>`).join('')}
     </select>
+    ${yearSelectHTML_()}
   </div>`;
 
   let list = state.paymentVouchers.filter(v=> v.status===meta.status || (rejectBackStatus && v.status===rejectBackStatus));
@@ -7449,6 +7519,7 @@ function paymentApprovalHTML(){
     list = list.filter(v=>state.user.companyCodes.includes(v.companyCode));
   }
   if(state.pvCompany!=='all') list = list.filter(v=>v.companyCode===state.pvCompany);
+  list = list.filter(pvYearOk_);
   if(!isAdmin()) list = list.filter(v=>pvCanActOnStage(v)); // hide batches assigned to someone else
 
   const money = n => (parseFloat(n)||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -7702,15 +7773,15 @@ async function cancelRejectedPv(id){
 }
 function canAddSlipLink_(){ return !!state.user && (isAdmin() || ['เจ้าหน้าที่การเงิน','หัวหน้าแผนกการเงิน'].indexOf(state.user.role)!==-1); }
 // grey card icon for a batch that has no slip/evidence link yet; finance/Admin can click it to attach one
-function slipMissingBtn_(docPayment, co){
+function slipMissingBtn_(docPayment, co, yr){
   const can = canAddSlipLink_();
   const dp = String(docPayment||'').replace(/\\/g,'').replace(/'/g,'');
-  return `<button class="icon-btn" style="opacity:.55;border-style:dashed;" title="${can ? 'ยังไม่ได้แนบไฟล์สลิป/หลักฐาน — คลิกเพื่อเพิ่มลิงก์' : 'ยังไม่ได้แนบไฟล์สลิป/หลักฐานการโอน'}" ${can ? `onclick="addBatchSlipLink('${dp}','${String(co||'').replace(/[\\']/g,'')}')"` : 'disabled'}>${PAYMENT_SLIP_SVG}</button> `;
+  return `<button class="icon-btn" style="opacity:.55;border-style:dashed;" title="${can ? 'ยังไม่ได้แนบไฟล์สลิป/หลักฐาน — คลิกเพื่อเพิ่มลิงก์' : 'ยังไม่ได้แนบไฟล์สลิป/หลักฐานการโอน'}" ${can ? `onclick="addBatchSlipLink('${dp}','${String(co||'').replace(/[\\']/g,'')}','${String(yr||'').replace(/[^0-9]/g,'')}')"` : 'disabled'}>${PAYMENT_SLIP_SVG}</button> `;
 }
 const sameCo_ = (d, co) => !co || String(d.companyCode)===String(co);   // a Doc Payment number is only unique inside one company
-async function addBatchSlipLink(docPayment, co){
+async function addBatchSlipLink(docPayment, co, yr){
   if(!canAddSlipLink_()){ showToast('เฉพาะการเงินหรือ Admin เท่านั้นที่เพิ่มลิงก์ได้'); return; }
-  const docs = state.documents.filter(d=>String(d.docPayment)===String(docPayment) && sameCo_(d, co));
+  const docs = state.documents.filter(d=>sameBatchDoc_(d, docPayment, co, yr));
   if(!docs.length) return;
   const link = (prompt('วางลิงก์ไฟล์สลิป/หลักฐานการโอนของ Doc Payment ' + docPayment + '\n(เช่น https://drive.google.com/...)', '') || '').trim();
   if(!link) return;
@@ -7801,8 +7872,8 @@ function showPvSrcLinks(pvId){
     '<div style="text-align:right;margin-top:6px;"><button class="btn btn-sm btn-outline" onclick="document.getElementById(\'pvSrcDlg\').remove()">ปิด</button></div></div>';
   document.body.appendChild(box);
 }
-function pvForRecall_(docPayment, co){
-  return state.paymentVouchers.find(v=>v.status!=='ยกเลิก' && String(v.docPayment)===String(docPayment) && (!co || String(v.companyCode)===String(co))) || null;
+function pvForRecall_(docPayment, co, yr){
+  return pvOfBatch_(docPayment, co, yr, true);
 }
 function canRecallPv_(v){
   if(!state.user || !v) return false;
@@ -8508,6 +8579,7 @@ function receiveReportEntries_(){
   let docs = state.documents.slice();
   if(!isAdmin() && state.user.companyCodes && state.user.companyCodes.length) docs = docs.filter(d=>state.user.companyCodes.includes(d.companyCode));
   if(state.reportReceiveCompany!=='all') docs = docs.filter(d=>d.companyCode===state.reportReceiveCompany);
+  docs = yearFilter_(docs);
   const out = [];
   docs.forEach(d=>{
     const lines = parseSapLines(d);
@@ -8567,6 +8639,7 @@ function reportReceiveHTML(){
       <option value="all" ${state.reportReceiveCompany==='all'?'selected':''}>ทุกบริษัท</option>
       ${companyOpts.map(c=>`<option value="${c.code}" ${state.reportReceiveCompany===c.code?'selected':''}>${c.code} — ${c.name}</option>`).join('')}
     </select>
+    ${yearSelectHTML_()}
   </div>
   <div class="card">
     <div class="eyebrow">Report</div>
@@ -8785,8 +8858,8 @@ function paymentHTML(){
   const paidScoped = (!isAdmin() && state.user.companyCodes && state.user.companyCodes.length) ? paidList.filter(d=>state.user.companyCodes.includes(d.companyCode)) : paidList;
   const batches = {};
   paidScoped.forEach(d=>{
-    const bk = String(d.docPayment)+'|'+String(d.companyCode||'');
-    if(!batches[bk]) batches[bk] = {docPayment:d.docPayment, companyCode:d.companyCode||'', count:0, netSum:0, paymentDate:d.paymentDate||'', docPaymentLink:d.docPaymentLink||''};
+    const bk = batchKey_(d);
+    if(!batches[bk]) batches[bk] = {docPayment:d.docPayment, yr:payYear_(d), companyCode:d.companyCode||'', count:0, netSum:0, paymentDate:d.paymentDate||'', docPaymentLink:d.docPaymentLink||''};
     batches[bk].count++;
     batches[bk].netSum += (parseFloat(d.netAmount)||0);
     if(d.docPaymentLink && (Number(d.updatedAt)||0) >= (batches[bk]._lu||0)){ batches[bk].docPaymentLink = d.docPaymentLink; batches[bk]._lu = Number(d.updatedAt)||0; }
@@ -8794,11 +8867,11 @@ function paymentHTML(){
   });
   const batchRows = Object.values(batches).sort((a,b)=>(b.paymentDate||'').localeCompare(a.paymentDate||'')).slice(0,10);
   const historyRows = batchRows.length ? batchRows.map(b=>{
-    if(state.paymentHistoryEditId === String(b.docPayment)+'|'+String(b.companyCode||'')){
+    if(state.paymentHistoryEditId === String(b.docPayment)+'|'+String(b.companyCode||'')+'|'+String(b.yr||'')){
       return `
       <tr class="action-row">
         <td colspan="5">
-          <form onsubmit="saveBatchEdit(event,'${b.docPayment}','${b.companyCode||''}')">
+          <form onsubmit="saveBatchEdit(event,'${b.docPayment}','${b.companyCode||''}','${b.yr||''}')">
             <div class="form-grid">
               <div class="field"><label>เลข Doc Payment</label><input type="text" name="docPayment" value="${b.docPayment}" required></div>
               <div class="field full"><label>ลิงก์ไฟล์ (สลิป/หลักฐานการโอน)</label><input type="url" name="docPaymentLink" value="${b.docPaymentLink||''}" placeholder="https://drive.google.com/..."></div>
@@ -8817,9 +8890,9 @@ function paymentHTML(){
       <td>${b.paymentDate||'-'}</td>
       <td style="white-space:nowrap;">
         ${b.docPaymentLink ? `<a class="icon-btn ql-payment" href="${b.docPaymentLink}" target="_blank" rel="noopener" title="เปิดไฟล์สลิป/หลักฐานการโอน">${PAYMENT_SLIP_SVG}</a>` : ''}
-        ${(function(){ const pv = pvForRecall_(b.docPayment, b.companyCode); return pv && canRecallPv_(pv) ? `<button class="icon-btn" style="color:#b45309;border-color:#b45309;" title="ถอนใบรวบจ่ายกลับมาที่การเงิน (ใช้ได้เฉพาะตอนที่ผู้ตรวจสอบ/ผู้อนุมัติ Payment ยังไม่ดำเนินการ)" onclick="recallPaymentBatch('${pv.id}')">↩</button>` : ''; })()}
-        <button class="icon-btn edit-icon" title="แก้ไขเลข Doc Payment / ลิงก์ไฟล์" onclick="openBatchEdit('${b.docPayment}','${b.companyCode||''}')">${PENCIL_SVG}</button>
-        <button class="icon-btn dl-icon" title="ดาวน์โหลด / พิมพ์ใบสำคัญจ่าย" onclick="openPaymentReport('${b.docPayment}','${b.companyCode||''}')">${DOWNLOAD_SVG}</button>
+        ${(function(){ const pv = pvForRecall_(b.docPayment, b.companyCode, b.yr); return pv && canRecallPv_(pv) ? `<button class="icon-btn" style="color:#b45309;border-color:#b45309;" title="ถอนใบรวบจ่ายกลับมาที่การเงิน (ใช้ได้เฉพาะตอนที่ผู้ตรวจสอบ/ผู้อนุมัติ Payment ยังไม่ดำเนินการ)" onclick="recallPaymentBatch('${pv.id}')">↩</button>` : ''; })()}
+        <button class="icon-btn edit-icon" title="แก้ไขเลข Doc Payment / ลิงก์ไฟล์" onclick="openBatchEdit('${b.docPayment}','${b.companyCode||''}','${b.yr||''}')">${PENCIL_SVG}</button>
+        <button class="icon-btn dl-icon" title="ดาวน์โหลด / พิมพ์ใบสำคัญจ่าย" onclick="openPaymentReport('${b.docPayment}','${b.companyCode||''}','${b.yr||''}')">${DOWNLOAD_SVG}</button>
       </td>
     </tr>`;
   }).join('') : `<tr class="empty-row"><td colspan="5">ยังไม่มีประวัติการรวบจ่าย</td></tr>`;
@@ -8901,7 +8974,7 @@ function paymentHTML(){
 function voucherReportBaseDocs_(){
   const skip = {};
   (state.docTypes||[]).forEach(t=>{ if(t.autoComplete) skip[t.key] = true; });
-  return state.documents.filter(d=>(d.status==='รอชำระเงิน' || d.status==='Complete') && !skip[d.docType]);
+  return yearFilter_(state.documents.filter(d=>(d.status==='รอชำระเงิน' || d.status==='Complete') && !skip[d.docType]), true);
 }
 function voucherReportHTML(){
   const companyOpts = userCompanyOptions();
@@ -8912,6 +8985,7 @@ function voucherReportHTML(){
       <option value="all" ${state.voucherReportCompany==='all'?'selected':''}>ทุกบริษัท</option>
       ${companyOpts.map(c=>`<option value="${c.code}" ${state.voucherReportCompany===c.code?'selected':''}>${c.code} — ${c.name}</option>`).join('')}
     </select>
+    ${yearSelectHTML_()}
     <span style="font-size:11.5px;color:#C9C2AC;">เลือกบริษัทเพื่อออกใบสรุปทีละบริษัท</span>
   </div>`;
 
@@ -9559,7 +9633,7 @@ async function confirmBatchPayment(){
   const pvCompanyCode = selectedDocs[0] ? selectedDocs[0].companyCode : state.paymentCompany;
   const netTotal = selectedDocs.reduce((sum,d)=>sum+(parseFloat(d.netAmount)||0),0);
   let pvFailed = false;
-  const existingPv = state.paymentVouchers.find(v=>v.status!=='ยกเลิก' && String(v.docPayment)===String(docNum) && String(v.companyCode)===String(pvCompanyCode));
+  const existingPv = pvOfBatch_(docNum, pvCompanyCode, String(new Date().getFullYear()), true);
   if(existingPv){
     if(pvClosed_(existingPv)){
       showToast('หมายเหตุ: Doc Payment นี้ปิดรอบ Payment ไปแล้ว เอกสารที่เพิ่มใหม่จะไม่ถูกรวมในชุดปิดรอบเดิม กรุณาแจ้ง Admin หากต้องการปลดล็อกเพื่อรวมเพิ่ม');
@@ -9587,7 +9661,7 @@ async function confirmBatchPayment(){
   state.paymentSkipReason = ''; state.paymentSkipOther = '';
   await refreshData({light:true});
   render();
-  openPaymentReport(docNum, pvCompanyCode);
+  openPaymentReport(docNum, pvCompanyCode, String(new Date().getFullYear()));
 }
 
 /* ============================= REPORT PAYMENT ============================= */
@@ -9608,9 +9682,9 @@ function reportFilterByDocPaymentOrId_(docs, q){
   const hit = new Set();
   state.paymentVouchers.forEach(v=>{
     if(v.status==='ยกเลิก') return;
-    if(String(v.id||'').toLowerCase().includes(q)) hit.add(String(v.docPayment)+'|'+String(v.companyCode));
+    if(String(v.id||'').toLowerCase().includes(q)){ const di = pvDocIds(v); if(di.length) di.forEach(i=>hit.add('id:'+i)); else hit.add(String(v.docPayment)+'|'+String(v.companyCode)); }
   });
-  return docs.filter(d=>String(d.docPayment).toLowerCase().includes(q) || hit.has(String(d.docPayment)+'|'+String(d.companyCode)));
+  return docs.filter(d=>String(d.docPayment).toLowerCase().includes(q) || hit.has('id:'+d.id) || hit.has(String(d.docPayment)+'|'+String(d.companyCode)));
 }
 function reportPaymentHTML(){
   const companyOpts = userCompanyOptions();
@@ -9621,6 +9695,7 @@ function reportPaymentHTML(){
       <option value="all" ${state.reportCompany==='all'?'selected':''}>ทุกบริษัท</option>
       ${companyOpts.map(c=>`<option value="${c.code}" ${state.reportCompany===c.code?'selected':''}>${c.code} — ${c.name}</option>`).join('')}
     </select>
+    ${yearSelectHTML_()}
   </div>`;
 
   let docs = state.documents.filter(d=>d.status==='Complete' && d.docPayment);
@@ -9628,6 +9703,11 @@ function reportPaymentHTML(){
     docs = docs.filter(d=>state.user.companyCodes.includes(d.companyCode));
   }
   if(state.reportCompany!=='all') docs = docs.filter(d=>d.companyCode===state.reportCompany);
+  if(state.year && state.year!=='all'){   // whole batches by year (a batch is never cut in half): in if any of its documents is due in the year
+    const yy = +state.year, keepB = new Set();
+    docs.forEach(d=>{ const dy = docYear_(d); if(dy===null || dy===yy) keepB.add(batchKey_(d)); });
+    docs = docs.filter(d=>keepB.has(batchKey_(d)));
+  }
 
   const s = state.reportSearch;
   docs = reportFilterByDocPaymentOrId_(docs, s.docPayment);
@@ -9638,8 +9718,8 @@ function reportPaymentHTML(){
   const num = v => parseFloat(v)||0;
   const batches = {};
   docs.forEach(d=>{
-    const key = String(d.docPayment)+'|'+String(d.companyCode||'');
-    if(!batches[key]) batches[key] = { docPayment:d.docPayment, count:0, vat:0, wht:0, base:0, net:0, paymentDate:d.paymentDate||'', paymentBy:d.paymentBy||'', companyCode:d.companyCode||'', payTypes:new Set(), docPaymentLink:d.docPaymentLink||'', dues:new Set() };
+    const key = batchKey_(d);
+    if(!batches[key]) batches[key] = { docPayment:d.docPayment, yr:payYear_(d), count:0, vat:0, wht:0, base:0, net:0, paymentDate:d.paymentDate||'', paymentBy:d.paymentBy||'', companyCode:d.companyCode||'', payTypes:new Set(), docPaymentLink:d.docPaymentLink||'', dues:new Set() };
     const b = batches[key];
     b.count++;
     b.vat += num(d.vatAmount); b.wht += num(d.whtAmount); b.base += num(d.baseAmount); b.net += num(d.netAmount);
@@ -9652,7 +9732,7 @@ function reportPaymentHTML(){
   const batchList = Object.values(batches).sort((a,b)=>{ const x=dtMs_(a.paymentDate), y=dtMs_(b.paymentDate); const ax = x>=9e15?-1:x, by = y>=9e15?-1:y; return by-ax || String(b.docPayment).localeCompare(String(a.docPayment)); });
   const dueFmt_ = v => { const t = dtMs_(v); return t>=9e15 ? String(v) : fmtDate(new Date(t)); };
   const batchDueLabel = b => { const arr=[...b.dues].sort((x,y)=>dtMs_(x)-dtMs_(y)); return !arr.length ? '-' : (arr.length===1 ? dueFmt_(arr[0]) : dueFmt_(arr[0])+' – '+dueFmt_(arr[arr.length-1])); };
-  batchList.forEach(b=>{ b.stage = pvStageOfBatch_(b.docPayment, b.companyCode); });
+  batchList.forEach(b=>{ b.stage = pvStageOfBatch_(b.docPayment, b.companyCode, b.yr); });
   const cntReview = batchList.filter(b=>b.stage.key==='review').length;
   const cntApprove = batchList.filter(b=>b.stage.key==='approve').length;
   const cntDone = batchList.filter(b=>b.stage.key==='done').length;
@@ -9704,9 +9784,9 @@ function reportPaymentHTML(){
       <td style="white-space:nowrap;">${batchDueLabel(b)}</td>
       <td>${b.stage.key==='none' ? '<span style="color:var(--ink-soft);">-</span>' : `<span class="status-pill ${b.stage.rejected?'reject':''}">${b.stage.label}</span>${(b.stage.key==='review'||b.stage.key==='approve') && pvStageWho_(b.stage) ? `<div style="font-size:11px;color:var(--ink-soft);margin-top:3px;">รอ: ${pvStageWho_(b.stage)}</div>`:''}`}</td>
       <td style="white-space:nowrap;">
-        ${b.docPaymentLink ? `<a class="icon-btn ql-payment" href="${b.docPaymentLink}" target="_blank" rel="noopener" title="เปิดไฟล์สลิป/หลักฐานการโอน">${PAYMENT_SLIP_SVG}</a>` : slipMissingBtn_(b.docPayment, b.companyCode)}
+        ${b.docPaymentLink ? `<a class="icon-btn ql-payment" href="${b.docPaymentLink}" target="_blank" rel="noopener" title="เปิดไฟล์สลิป/หลักฐานการโอน">${PAYMENT_SLIP_SVG}</a>` : slipMissingBtn_(b.docPayment, b.companyCode, b.yr)}
         ${b.stage.v && canRecallPv_(b.stage.v) ? `<button class="icon-btn" style="color:#b45309;border-color:#b45309;" title="ถอนใบรวบจ่ายกลับมาที่การเงิน (ใช้ได้เฉพาะตอนที่ผู้ตรวจสอบ/ผู้อนุมัติ Payment ยังไม่ดำเนินการ)" onclick="recallPaymentBatch('${String(b.stage.v.id).replace(/[\\']/g,'')}')">↩</button>` : ''}
-        <button class="icon-btn dl-icon" title="ดาวน์โหลด / พิมพ์ใบสำคัญจ่าย" onclick="openPaymentReport('${b.docPayment}','${b.companyCode||''}')">${DOWNLOAD_SVG}</button>
+        <button class="icon-btn dl-icon" title="ดาวน์โหลด / พิมพ์ใบสำคัญจ่าย" onclick="openPaymentReport('${b.docPayment}','${b.companyCode||''}','${b.yr||''}')">${DOWNLOAD_SVG}</button>
       </td>
     </tr>`).join('') : `<tr class="empty-row"><td colspan="14">ไม่พบประวัติการจ่ายเงินที่ตรงกับตัวกรอง</td></tr>`;
 
@@ -9734,8 +9814,8 @@ function setReportSearch(field, val){ state.reportSearch[field] = val; queueRend
 function clearReportSearch(){ state.reportSearch = {docPayment:'', by:'', from:'', to:''}; state.reportStatus='all'; render(); }
 function setReportStatus(v){ state.reportStatus = (state.reportStatus===v ? 'all' : v); render(); }
 // stage of a Doc Payment batch in the Payment close-out flow (from PaymentVouchers)
-function pvStageOfBatch_(docPayment, co){
-  const v = state.paymentVouchers.find(x=>String(x.docPayment)===String(docPayment) && (!co || String(x.companyCode)===String(co)));
+function pvStageOfBatch_(docPayment, co, yr){
+  const v = pvOfBatch_(docPayment, co, yr);
   if(!v) return {key:'none', label:'-', v:null};
   const st = v.status||'';
   if(st==='รอผู้ตรวจสอบPayment') return {key:'review', label:'รอผู้ตรวจสอบ', v};
@@ -9757,21 +9837,21 @@ function exportAoaToExcel(aoa, filename, sheetName){
   XLSX.utils.book_append_sheet(wb, ws, sheetName || 'Sheet1');
   XLSX.writeFile(wb, filename);
 }
-function openBatchEdit(docPayment, co){
-  state.paymentHistoryEditId = String(docPayment)+'|'+String(co||'');
+function openBatchEdit(docPayment, co, yr){
+  state.paymentHistoryEditId = String(docPayment)+'|'+String(co||'')+'|'+String(yr||'');
   render();
 }
 function closeBatchEdit(){
   state.paymentHistoryEditId = null;
   render();
 }
-async function saveBatchEdit(e, oldDocPayment, co){
+async function saveBatchEdit(e, oldDocPayment, co, yr){
   e.preventDefault();
   const f = new FormData(e.target);
   const newDocPayment = f.get('docPayment').trim();
   const newLink = f.get('docPaymentLink').trim();
   if(!newDocPayment){ showToast('กรุณาระบุเลข Doc Payment'); return; }
-  let docs = state.documents.filter(d=>String(d.docPayment)===String(oldDocPayment) && d.status==='Complete' && sameCo_(d, co));
+  let docs = state.documents.filter(d=>sameBatchDoc_(d, oldDocPayment, co, yr) && d.status==='Complete');
   { const cos = new Set(docs.map(d=>String(d.companyCode))); if(cos.size>1 && !confirm('เลข Doc Payment '+oldDocPayment+' ถูกใช้ในหลายบริษัท ('+[...cos].join(', ')+')\n\nการแก้ไขนี้จะเปลี่ยนลิงก์/เลขของทุกบริษัทพร้อมกัน ต้องการทำต่อหรือไม่?')) return; }
   if(!docs.length){ showToast('ไม่พบเอกสารของ Doc Payment นี้'); return; }
   showBusyOverlay('กำลังบันทึกการแก้ไข กรุณารอสักครู่...');
@@ -9785,7 +9865,7 @@ async function saveBatchEdit(e, oldDocPayment, co){
   }
   // keep the Payment close-out batch's own Doc Payment number in step with the documents
   if(newDocPayment !== String(oldDocPayment)){
-    const pvs = state.paymentVouchers.filter(v=>v.status!=='ยกเลิก' && String(v.docPayment)===String(oldDocPayment) && docs.some(d=>String(d.companyCode)===String(v.companyCode)));
+    const pvs = state.paymentVouchers.filter(v=>v.status!=='ยกเลิก' && String(v.docPayment)===String(oldDocPayment) && docs.some(d=>String(d.companyCode)===String(v.companyCode)) && (!yr || pvDocIds(v).some(i=>docs.some(d=>d.id===i)) || String(yearOfStr_(v.createdDate))===String(yr)));
     for(const pv of pvs){ await apiCall('updatePaymentVoucher', { id: pv.id, docPayment: newDocPayment }); }
   }
   hideBusyOverlay();
@@ -9834,16 +9914,16 @@ function exportReportPaymentToExcel(){
   // export at document level (one row per document) so payType/amounts are exact, not aggregated
   const header = ['ID Payment Voucher','Owner (บัญชีที่โอน)','เลขที่บัญชีที่โอน','Doc Payment','ID','ประเภทเอกสาร','ชื่อเอกสาร','บริษัท','SAP','ประเภทการจ่าย','VAT Amt','WHT Amt','Base Amt','ยอดจ่ายสุทธิ','ผู้ทำรายการ','วันที่จ่าย','Due','สถานะ Payment'];
   const rows = docs.map(d=>[
-    (pvStageOfBatch_(d.docPayment, d.companyCode).v||{}).id||'', (pvStageOfBatch_(d.docPayment, d.companyCode).v||{}).payAccountOwner||'-', (pvStageOfBatch_(d.docPayment, d.companyCode).v||{}).payAccountNo||'-', d.docPayment, d.id, docTypeInfo(d.docType).label, d.docName, companyName(d.companyCode), d.docSAP||'',
+    (pvStageOfBatch_(d.docPayment, d.companyCode, payYear_(d)).v||{}).id||'', (pvStageOfBatch_(d.docPayment, d.companyCode, payYear_(d)).v||{}).payAccountOwner||'-', (pvStageOfBatch_(d.docPayment, d.companyCode).v||{}).payAccountNo||'-', d.docPayment, d.id, docTypeInfo(d.docType).label, d.docName, companyName(d.companyCode), d.docSAP||'',
     payTypeLabel(d.payType), parseFloat(d.vatAmount)||0, parseFloat(d.whtAmount)||0, parseFloat(d.baseAmount)||0, parseFloat(d.netAmount)||0,
-    d.paymentBy||'', d.paymentDate||'', d.dueDate||'', pvStageOfBatch_(d.docPayment, d.companyCode).label,
+    d.paymentBy||'', d.paymentDate||'', d.dueDate||'', pvStageOfBatch_(d.docPayment, d.companyCode, payYear_(d)).label,
   ]);
   exportAoaToExcel([header, ...rows], 'ReportPayment_'+new Date().toISOString().slice(0,10)+'.xlsx', 'Report Payment');
 }
 
-function openPaymentReport(docPayment, co){
+function openPaymentReport(docPayment, co, yr){
   if(!sigReady_()) return;
-  const docs = state.documents.filter(d=>String(d.docPayment)===String(docPayment) && sameCo_(d, co));
+  const docs = state.documents.filter(d=>sameBatchDoc_(d, docPayment, co, yr));
   if(!docs.length){ showToast('ไม่พบเอกสารของ Doc Payment นี้'); return; }
   const num = v => parseFloat(v)||0;
   const totals = docs.reduce((t,d)=>({
@@ -9900,7 +9980,7 @@ function openPaymentReport(docPayment, co){
   // the Payment Voucher close-out record (Part A) carries the real ผู้ตรวจสอบ/ผู้อนุมัติ Payment
   // signoffs for this Doc Payment batch — when it exists, print their actual name + their own
   // ตำแหน่ง (never a hardcoded role label) in place of the blank signature lines below
-  const pv = state.paymentVouchers.find(v=>String(v.docPayment)===String(docPayment) && String(v.companyCode)===String(companyCode));
+  const pv = pvOfBatch_(docPayment, companyCode, yr);
   const pvReviewerTag = (pv && pv.reviewerBy) ? (memberPositionFor(pv.reviewerBy) || 'หัวหน้าแผนก') : 'หัวหน้าแผนก';
   const pvApproverTag = (pv && pv.approverBy) ? (memberPositionFor(pv.approverBy) || 'ผู้จัดการฝ่ายบัญชีและการเงิน') : 'ผู้จัดการฝ่ายบัญชีและการเงิน';
   const html = `<!DOCTYPE html><html lang="th"><head><meta charset="utf-8">
@@ -11159,7 +11239,7 @@ async function deletePaymentMapping(id){
 
 /* ============================= DEBT PAYMENT APPROVAL (ขออนุมัติชำระหนี้ — Vendor net > threshold) ============================= */
 const DEBT_DEFAULTS_ = { enabled:false, threshold:5000000, scbLink:'https://www.scbbusinessnet.com/s1gcb/logon/sbuser', senderName:'Fin_Fac_Sugar', appUrl:'', mailLive:false, holidays:[], groupMail:'', manualRecheck:'over' };
-const DEBT_STATUS_ = { todo:'รอเจ้าหน้าที่การเงิน', ready:'พร้อมส่งเมล', wait:'รอผู้บริหารอนุมัติ', ok:'อนุมัติแล้ว', rej:'ไม่อนุมัติ', skip:'ไม่ส่งอนุมัติ' };
+const DEBT_STATUS_ = { todo:'รอเจ้าหน้าที่การเงิน', rev:'รอผู้ตรวจสอบ', ready:'พร้อมส่งเมล', wait:'รอผู้บริหารอนุมัติ', ok:'อนุมัติแล้ว', rej:'ไม่อนุมัติ', skip:'ไม่ส่งอนุมัติ' };
 const DEBT_SKIP_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></svg>';
 const DEBT_WIN_DEFAULT_ = { 0:{send:false,add:0}, 1:{send:true,add:3}, 2:{send:true,add:6}, 3:{send:true,add:2}, 4:{send:true,add:4}, 5:{send:true,add:5}, 6:{send:false,add:0} };
 // mail-round settings, one set per group: 'over' (Payment over the threshold) and 'cane' (Payment Cane)
@@ -11171,6 +11251,7 @@ function debtBandCfg_(b){
   const days = {}; for(let i=0;i<7;i++){ const d = (o.days||{})[i] || {}; days[i] = { send: d.send!=null ? (d.send===true||d.send==='true') : DEBT_WIN_DEFAULT_[i].send, add: d.add!=null && d.add!=='' ? Math.max(0, Number(d.add)||0) : DEBT_WIN_DEFAULT_[i].add }; }
   const cal = {}; if(k==='cane' && o.calendar && typeof o.calendar==='object') Object.keys(o.calendar).forEach(d=>{ const v = o.calendar[d]||{}; cal[d] = { times:String(v.times||'').trim(), note:String(v.note||'') }; });
   return { calendar:cal, year:o.year!=null ? String(o.year) : '', subject:o.subject!=null && String(o.subject).trim() ? String(o.subject) : DEBT_CANE_SUBJ_, intro:o.intro!=null && String(o.intro).trim() ? String(o.intro) : DEBT_CANE_INTRO_,
+    reviewers: k==='cane' && Array.isArray(o.reviewers) ? o.reviewers.map(String).filter(Boolean) : [],
     times: o.times!=null ? String(o.times) : '09:00, 13:00', days,
     groupMail: o.groupMail!=null ? String(o.groupMail) : (k==='over' ? (s.groupMail||'') : ''),
     holidays: Array.isArray(o.holidays) ? o.holidays.map(String) : (k==='over' ? s.holidays : []) };
@@ -11202,7 +11283,22 @@ function debtReplyTo_(rows){ return debtMailList_(debtGroupMailFor_(rows)).join(
 function debtExecs_(){ try{ const a = JSON.parse((state.appSettings||{}).debtExecutives||'[]'); return Array.isArray(a) ? a : []; }catch(e){ return []; } }
 function debtExecById_(id){ return debtExecs_().find(e=>String(e.id)===String(id)) || null; }
 function debtFinanceRole_(){ return ['เจ้าหน้าที่การเงิน','หัวหน้าแผนกการเงิน','ผู้อนุมัติการเงิน'].includes(state.user && state.user.role); }
-function canSeeDebt_(){ if(!state.user) return false; return isAdmin() || (debtSettings_().enabled && debtFinanceRole_()); }
+function isCaneReviewer_(){ return !!state.user && debtBandCfg_('cane').reviewers.includes(String(state.user.id)); }
+function canSeeDebt_(){ if(!state.user) return false; return isAdmin() || (debtSettings_().enabled && (debtFinanceRole_() || isCaneReviewer_())); }
+// Payment Cane is keyed by hand, so when Admin names reviewers every Cane request goes through one of them before it is "พร้อมส่งเมล"
+function caneNeedsReview_(r){ return r && r.kind==='cane' && debtBandCfg_('cane').reviewers.length>0; }
+function canReviewCaneRow_(r){
+  if(!state.user || !r || r.status!==DEBT_STATUS_.rev) return false;
+  if(!(isAdmin() || isCaneReviewer_())) return false;
+  const sc = debtScope_(); return !sc || sc.includes(String(r.companyCode));
+}
+function debtLastHist_(r, action){ let h = []; try{ h = JSON.parse(r.historyLog||'[]'); }catch(e){} return h.filter(z=>z.action===action).pop() || null; }
+function debtRevReturnNote_(r){
+  if(r.status!==DEBT_STATUS_.todo) return '';
+  let h = []; try{ h = JSON.parse(r.historyLog||'[]'); }catch(e){}
+  const last = h[h.length-1]; if(!last || last.action!=='revreturn') return '';
+  return `<div style="margin-top:4px;font-size:11.5px;color:#9b1c1c;">↺ ผู้ตรวจสอบตีกลับ (${admEsc_(last.actor||'')}): ${admEsc_(last.note||'-')}</div>`;
+}
 function canEditDebt_(){ return !!state.user && (isAdmin() || state.user.role==='เจ้าหน้าที่การเงิน'); }
 function normDebt_(r){ const o = Object.assign({}, r); fixFlippedDates_(o); ['companyCode','payerAccountNo','payeeAccount','corpId','transactionId','approver1','approver2'].forEach(k=>{ o[k] = (o[k]==null) ? '' : String(o[k]); }); return o; }
 // Payment band: not over / over the threshold (Vendor net per Payment batch) — the page has a switch for it
@@ -11216,11 +11312,11 @@ function debtMine_(allBands, crossCo){
   const co = state.debtCompany || 'all';
   const scoped = debtScope_();
   const band = debtBand_();
-  return (state.debtApprovals||[]).filter(r=>(!scoped || (crossCo && debtBandOf_(r)!=='under') || scoped.includes(String(r.companyCode))) && (co==='all' || String(r.companyCode)===String(co)) && (allBands || debtBandOf_(r)===band));
+  return (state.debtApprovals||[]).filter(r=>(!scoped || (crossCo && debtBandOf_(r)!=='under') || scoped.includes(String(r.companyCode))) && (co==='all' || String(r.companyCode)===String(co)) && debtRowYearOk_(r) && (allBands || debtBandOf_(r)===band));
 }
 function debtCount_(st, allBands){ return debtMine_(allBands).filter(r=>r.status===st).length; }
 function debtThLabel_(t){ t = Number(t)||0; return t>=1e6 && t%1e5===0 ? (t/1e6).toLocaleString('en-US',{maximumFractionDigits:1})+' ลบ.' : formatMoney(t)+' บาท'; }
-function setDebtBand(b){ state.debtBand = b==='under' ? 'under' : b==='cane' ? 'cane' : 'over'; state.debtExpanded = null; render(); }
+function setDebtBand(b){ state.debtBand = b==='under' ? 'under' : b==='cane' ? 'cane' : 'over'; if(state.debtBand!=='cane' && state.debtTab==='rev') state.debtTab = 'todo'; state.debtExpanded = null; render(); }
 /* ---- dates / send rule (Due → send day, weekends and listed holidays: no mail) ---- */
 function debtDate_(s){
   const iso = String(s||'').match(/^(\d{4})-(\d{2})-(\d{2})T/); if(iso){ const t = new Date(s); if(!isNaN(t.getTime())) return new Date(t.getFullYear(), t.getMonth(), t.getDate()); }
@@ -11418,8 +11514,11 @@ function debtHTML(){
   if(canEditDebt_() && (!state._debtFlushAt || Date.now()-state._debtFlushAt>60000)){ state._debtFlushAt = Date.now(); setTimeout(debtFlushNotify_, 0); }   // safety net: send any result mail still queued
   if(!canSeeDebt_()) return '<div class="card"><h3>เมนูนี้ยังไม่เปิดให้ใช้งาน</h3></div>';
   const s = debtSettings_(), e = admEsc_;
-  const tabs = [['todo','รอเจ้าหน้าที่การเงิน'],['ready','พร้อมส่งเมล'],['wait','รอผู้บริหารอนุมัติ'],['ok','อนุมัติแล้ว'],['rej','ไม่อนุมัติ'],['skip','ไม่ส่งอนุมัติ']];
+  if(!state.debtInit_){ state.debtInit_ = true; if(isCaneReviewer_() && !canEditDebt_()){ state.debtTab = 'rev'; state.debtBand = 'cane'; } }   // a reviewer who is not finance lands straight on the rows waiting for them
+  const showRev = debtBand_()==='cane' && (debtBandCfg_('cane').reviewers.length>0 || debtCount_(DEBT_STATUS_.rev)>0);
+  const tabs = [['todo','รอเจ้าหน้าที่การเงิน'],...(showRev ? [['rev','รอผู้ตรวจสอบ']] : []),['ready','พร้อมส่งเมล'],['wait','รอผู้บริหารอนุมัติ'],['ok','อนุมัติแล้ว'],['rej','ไม่อนุมัติ'],['skip','ไม่ส่งอนุมัติ']];
   if(!state.debtTab) state.debtTab = 'todo';
+  if(state.debtTab==='rev' && !showRev) state.debtTab = 'todo';
   const tabHtml = tabs.map(([k,l])=>`<div class="tab ${state.debtTab===k?'active':''}" onclick="setDebtTab('${k}')">${l}${k==='skip' ? (debtCount_(DEBT_STATUS_[k]) ? '<span style="margin-left:6px;font-size:11px;color:var(--ink-soft);">('+debtCount_(DEBT_STATUS_[k])+')</span>' : '') : pendingBadgeHTML(debtCount_(DEBT_STATUS_[k]))}</div>`).join('');
   const cos = [...new Set((state.debtApprovals||[]).map(r=>String(r.companyCode)))].sort();
   const body = state.debtTab==='ready' ? debtReadyHTML_() : debtTableHTML_(state.debtTab);
@@ -11429,7 +11528,7 @@ function debtHTML(){
     ${isAdmin() && !s.enabled ? '<div style="background:#fff7e6;border:1px solid #f5c26b;color:#8a5a00;border-radius:8px;padding:8px 12px;margin:8px 0;font-size:12.5px;">⚙ ระบบนี้ <b>ปิดอยู่</b> — ผู้ใช้อื่นยังไม่เห็นเมนูนี้ และยังไม่สร้างคำขอใหม่อัตโนมัติ (เปิดได้ที่ Admin ▸ ขออนุมัติชำระหนี้)</div>' : ''}
     ${!s.mailLive ? '<div style="background:#eef4ff;border:1px solid #b7cdf5;color:#234a8f;border-radius:8px;padding:8px 12px;margin:8px 0;font-size:12.5px;">🧪 <b>โหมดจำลองการส่งเมล</b> — ระบบจะไม่ส่งเมลจริงถึงผู้บริหาร แต่ทำทุกขั้นตอนเหมือนจริง และให้ลิงก์ตอบกลับสำหรับทดสอบ</div>' : ''}
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0 12px;">
-      <label style="font-size:12px;">บริษัท <select onchange="setDebtCompany(this.value)"><option value="all">ทุกบริษัท</option>${cos.map(c=>`<option value="${e(c)}" ${state.debtCompany===c?'selected':''}>${e(debtCompanyLabel_(c))}</option>`).join('')}</select></label>
+      ${yearSelectHTML_(true)}<label style="font-size:12px;">บริษัท <select onchange="setDebtCompany(this.value)"><option value="all">ทุกบริษัท</option>${cos.map(c=>`<option value="${e(c)}" ${state.debtCompany===c?'selected':''}>${e(debtCompanyLabel_(c))}</option>`).join('')}</select></label>
       ${canEditDebt_() ? (debtBand_()==='cane' ? '<button class="btn btn-sm btn-primary" onclick="debtCaneDlg_()" title="คีย์รายการ Payment Cane เข้ามาเอง">＋ เพิ่มรายการ (Manual)</button>' : '<button class="btn btn-sm btn-outline" onclick="debtScan_()" title="หาชุดที่ปิดรอบไปแล้วแต่ยังไม่มีคำขอ">🔍 ตรวจชุดที่ปิดรอบแล้ว</button>') : ''}
     </div>
     <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:10px;"><div class="tabs" style="flex:1;min-width:0;">${tabHtml}</div>${state.debtTab==='todo' && canEditDebt_() ? `<button class="icon-btn" style="margin-bottom:6px;" title="ตั้งค่าตัวช่วยกรอกข้อมูล — Corp ID ประจำ และผู้อนุมัติที่เลือกประจำ (แยกตามบริษัท)" onclick="debtPrefsDlg_()">⚙</button>` : ''}</div>
@@ -11493,7 +11592,11 @@ function debtTableHTML_(tab){
     const near = tab==='ok' && days!=null && days<=3 && !r.dueChecked;
     const chips = (r.approver1||r.approver2) ? [1,2].map(n=>{ const a = r['a'+n+'Status']; const ic = a==='อนุมัติ' ? '✔' : a==='ไม่อนุมัติ' ? '✖' : '⏳'; const col = a==='อนุมัติ' ? '#0a7a2f' : a==='ไม่อนุมัติ' ? '#b91c1c' : '#8a6d00'; return `<div style="font-size:11.5px;color:${col};white-space:nowrap;">ท่านที่ ${n}: ${ic} ${e(debtExecName_(r['approver'+n]))}${r['a'+n+'Note'] ? ' <span style="color:var(--ink-soft);">· '+e(r['a'+n+'Note'])+'</span>' : ''}</div>`; }).join('') : '<span style="color:var(--ink-soft);">ยังไม่ระบุ</span>';
     let act = '';
-    if(can && canEditDebtRow_(r)){
+    if(tab==='rev'){
+      if(canReviewCaneRow_(r)) act += `<button class="btn btn-sm btn-approve" onclick="debtReviewOk('${e(r.id)}')">✔ ตรวจสอบแล้ว</button> <button class="btn btn-sm btn-outline" style="color:#9b1c1c;border-color:#9b1c1c;" onclick="debtReviewReturn('${e(r.id)}')">↺ ตีกลับ</button> `;
+      if(can && canEditDebtRow_(r)) act += `<button class="btn btn-sm btn-outline" onclick="debtBack('${e(r.id)}')" title="ถอนกลับมาแก้ไขเอง">↩ ถอนกลับ</button>`;
+    }
+    if(tab!=='rev' && can && canEditDebtRow_(r)){
       if(tab==='todo') act = `<button class="btn btn-sm btn-primary" onclick="toggleDebtRow('${e(r.id)}')">${open?'ปิด':'กรอกข้อมูล'}</button> <button class="btn btn-sm ${debtMissing_(r).length?'btn-outline':'btn-approve'}" onclick="debtSubmit('${e(r.id)}')" title="${debtMissing_(r).length?'ยังกรอกไม่ครบ: '+e(debtMissing_(r).join(', ')):(debtBandOf_(r)==='under'?'ส่งขออนุมัติผู้บริหารทันที':'ส่งเข้าแท็บ พร้อมส่งเมล')}">ส่ง</button> <button class="icon-btn" title="ไม่ส่งอนุมัติ — รายการนี้ไม่ต้องขออนุมัติชำระหนี้ (ย้ายไปแท็บ ไม่ส่งอนุมัติ)" onclick="debtSkip('${e(r.id)}')">${DEBT_SKIP_SVG}</button>`;
       else if(tab==='skip') act = `<button class="btn btn-sm btn-outline" onclick="debtUnskip('${e(r.id)}')" title="ส่งกลับไปแท็บ รอเจ้าหน้าที่การเงิน">↩ ส่งกลับรอเจ้าหน้าที่การเงิน</button>`;
       else if(tab==='ready') act = `<button class="btn btn-sm btn-outline" onclick="debtBack('${e(r.id)}')">↩ กลับไปแก้ไข</button>`;
@@ -11507,7 +11610,7 @@ function debtTableHTML_(tab){
       <td>${e(debtCompanyLabel_(r.companyCode))}</td>
       <td>${e(r.payerAccountOwner||'-')}<div style="font-size:11px;color:var(--ink-soft);">${e(r.payerAccountNo||'')}</div></td>
       <td><b>${e(r.payeeName||'-')}</b></td>
-      <td style="max-width:240px;">${e(r.detail||'-')}</td>
+      <td style="max-width:240px;">${e(r.detail||'-')}${debtRevReturnNote_(r)}${tab==='rev' ? (function(){ const x = debtLastHist_(r,'fill'); return x ? '<div style="margin-top:4px;font-size:11.5px;color:var(--ink-soft);">ส่งตรวจโดย '+e(x.actor||'')+' · '+e(String(x.date||'').slice(0,16))+'</div>' : ''; })() : ''}</td>
       <td style="text-align:right;"><b>${formatMoney(r.amount)}</b></td>
       <td style="white-space:nowrap;">${e(debtShow_(r.dueDate))}${near ? `<div style="font-size:11px;font-weight:700;color:#b45309;">⏰ ${days<0?'เลย Due แล้ว':days===0?'ครบ Due วันนี้':'อีก '+days+' วันครบ Due'}</div>` : ''}</td>
       <td style="white-space:nowrap;">${debtLinkIcons_(r)}</td>
@@ -11747,6 +11850,7 @@ function debtCaneSettingsHTML_(title){
     <div class="field"><label>เวลาเริ่มต้นเมื่อติ๊กวันใหม่ (คั่นด้วย ,)</label><input type="text" id="debt-cane-times" value="${e(c.times)}" placeholder="09:00, 13:00"></div>
     <div class="field"><label>ปฏิทินรอบจ่าย — คลิกวันที่เพื่อติ๊ก/ยกเลิก แล้วตั้งเวลาส่งเมลของแต่ละวันด้านล่าง</label><div id="cane-cal">${caneCalInner_()}</div>
       <div style="font-size:11.5px;color:var(--ink-soft);margin-top:4px;">รอบที่ติ๊กใช้แสดงในหน้า "พร้อมส่งเมล" (รอบถัดไป) — ตอนนี้ยังต้องกด "ส่งเมลรอบนี้" เอง ระบบจะส่งทุกรายการ Cane ที่พร้อมส่งในขณะนั้น (ไม่กรองตาม Due) · กด 💾 บันทึกการตั้งค่า ด้านล่างเพื่อเก็บปฏิทิน</div></div>
+    ${caneRevHTML_()}
     <div class="field"><label>รูปแบบหัวเรื่องเมล (ตัวแปร: ${ph})</label><input type="text" id="debt-cane-subj" value="${e(c.subject)}"></div>
     <div class="field"><label>ข้อความนำในเนื้อเมล (ตัวแปรเดียวกัน)</label><textarea id="debt-cane-intro" rows="3">${e(c.intro)}</textarea></div>
     <div class="field"><label>เมลกลุ่มที่ต้อง CC เพิ่ม <span style="font-weight:400;color:var(--ink-soft);">คั่นด้วย , หรือ ; — ใช้ CC เมลขออนุมัติ/เตือน/แจ้งผล และตั้งเป็น Reply-To</span></label><input type="text" id="debt-cane-gm" value="${e(c.groupMail)}" placeholder="เช่น fin_fac_sugar@mitrphol.com; group2@mitrphol.com"></div>
@@ -11835,6 +11939,12 @@ async function debtSubmit(id){
   if(r.approver1===r.approver2){ showToast('ผู้อนุมัติท่านที่ 1 และ 2 ต้องเป็นคนละท่าน'); return; }
   const me = fullName(state.user), now = nowStr(), under = debtBandOf_(r)==='under';
   const info = (r.payeeName||r.vendorName||'-')+' · '+formatMoney(r.amount)+' บาท\n\n';
+  if(caneNeedsReview_(r)){
+    if(!await confirmBox_('ส่งให้ผู้ตรวจสอบ', info+'รายการ Payment Cane นี้คีย์เพิ่มเอง ยังไม่ได้ตรวจสอบข้อมูล\nระบบจะส่งเมลแจ้งผู้ตรวจสอบ และรายการจะเข้าแท็บ "พร้อมส่งเมล" หลังผู้ตรวจสอบกด "ตรวจสอบแล้ว"', 'ส่งตรวจสอบ', 'approve')) return;
+    const okR = await debtPatch_(r, { status:'รอผู้ตรวจสอบ', historyLog: debtHist_(r, { stage:'การเงินกดส่ง → รอผู้ตรวจสอบ', actor:me, date:now, note:'', action:'fill' }) }, 'ส่งให้ผู้ตรวจสอบแล้ว');
+    if(okR){ apiCall('debtNotifyReviewers', { ids:[r.id], sentBy:me, appUrl:(debtSettings_().appUrl||'').trim() || (location.origin+location.pathname) }, true); state.debtTab = 'rev'; render(); }
+    return;
+  }
   if(!await confirmBox_('ส่งเข้าแท็บ "พร้อมส่งเมล"', info+(under ? 'รายการนี้จะเข้าแท็บ "พร้อมส่งเมล" — การเงินติ๊กเลือกรายการแล้วกดส่งเมลถึงผู้บริหารเอง (ไม่มีรอบเวลา)' : 'รายการนี้จะเข้ารอบส่งเมลรวมถึงผู้บริหาร (ส่งเป็นกลุ่ม)'), 'ส่ง', 'approve')) return;
   const ok = await debtPatch_(r, { status:'พร้อมส่งเมล', historyLog: debtHist_(r, { stage:'การเงินกดส่ง → พร้อมส่งเมล', actor:me, date:now, note:'', action:'fill' }) }, 'ส่งเข้าแท็บ "พร้อมส่งเมล" แล้ว');
   if(ok){ state.debtTab = 'ready'; render(); }
@@ -11846,6 +11956,38 @@ async function debtBack(id){
   const me = fullName(state.user), now = nowStr();
   const ok = await debtPatch_(r, { status:'รอเจ้าหน้าที่การเงิน', _resetAnswers:true, tok1:'', tok2:'', a1Status:'', a2Status:'', a1Note:'', a2Note:'', a1Date:'', a2Date:'', sentAt:'', mailSubject:'', historyLog: debtHist_(r, { stage:'ส่งกลับให้การเงินแก้ไข', actor:me, date:now, note:'', action:'reject' }) }, 'ส่งกลับไปแท็บ "รอเจ้าหน้าที่การเงิน" แล้ว');
   if(ok){ state.debtTab = 'todo'; state.debtExpanded = id; render(); }
+}
+
+/* ---- Payment Cane: reviewer step (Admin names the reviewers; finance "ส่ง" -> รอผู้ตรวจสอบ -> พร้อมส่งเมล) ---- */
+function debtRevSubmitter_(r){ const x = debtLastHist_(r,'fill'); return x ? String(x.actor||'') : ''; }
+async function debtReviewOk(id){
+  const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r || !canReviewCaneRow_(r)) return;
+  const me = fullName(state.user), now = nowStr();
+  if(!isAdmin() && debtRevSubmitter_(r)===me){ showToast('ผู้ตรวจสอบต้องเป็นคนละคนกับผู้กรอก/ผู้กดส่งรายการนี้', 4500); return; }
+  if(!await confirmBox_('ตรวจสอบแล้ว', (r.payeeName||'-')+' · '+formatMoney(r.amount)+' บาท\n\nยืนยันว่าตรวจสอบข้อมูลรายการนี้แล้ว — รายการจะเข้าแท็บ "พร้อมส่งเมล"', 'ตรวจสอบแล้ว', 'approve')) return;
+  const ok = await debtPatch_(r, { status:'พร้อมส่งเมล', historyLog: debtHist_(r, { stage:'ผู้ตรวจสอบตรวจแล้ว → พร้อมส่งเมล', actor:me, date:now, note:'', action:'revok' }) }, 'ตรวจสอบแล้ว — ส่งเข้าแท็บ "พร้อมส่งเมล"');
+  if(ok) render();
+}
+async function debtReviewReturn(id){
+  const r = (state.debtApprovals||[]).find(x=>x.id===id); if(!r || !canReviewCaneRow_(r)) return;
+  const me = fullName(state.user), now = nowStr();
+  if(!isAdmin() && debtRevSubmitter_(r)===me){ showToast('ผู้ตรวจสอบต้องเป็นคนละคนกับผู้กรอก/ผู้กดส่งรายการนี้', 4500); return; }
+  const note = (prompt('ตีกลับให้การเงินแก้ไข: '+(r.payeeName||'-')+' · '+formatMoney(r.amount)+' บาท\n\nระบุเหตุผล / สิ่งที่ต้องแก้ (จำเป็น)', '') || '').trim();
+  if(!note){ showToast('ต้องระบุเหตุผลที่ตีกลับ'); return; }
+  const ok = await debtPatch_(r, { status:'รอเจ้าหน้าที่การเงิน', historyLog: debtHist_(r, { stage:'ผู้ตรวจสอบตีกลับ → รอเจ้าหน้าที่การเงิน', actor:me, date:now, note:note, action:'revreturn' }) }, 'ตีกลับให้การเงินแก้ไขแล้ว');
+  if(ok) render();
+}
+function caneRevAdd_(id){ if(!id) return; const d = state.caneRevDraft || (state.caneRevDraft = debtBandCfg_('cane').reviewers.slice()); if(!d.includes(String(id))) d.push(String(id)); render(); }
+function caneRevDel_(id){ const d = state.caneRevDraft || (state.caneRevDraft = debtBandCfg_('cane').reviewers.slice()); state.caneRevDraft = d.filter(x=>x!==String(id)); render(); }
+function caneRevHTML_(){
+  const e = admEsc_, cur = state.caneRevDraft || (state.caneRevDraft = debtBandCfg_('cane').reviewers.slice());
+  const mem = id => (state.members||[]).find(m=>String(m.id)===String(id));
+  const chips = cur.map(id=>{ const m = mem(id); return `<span style="display:inline-flex;align-items:center;gap:6px;background:#e8efe9;border:1px solid #b9cfbd;border-radius:999px;padding:3px 10px;font-size:12.5px;margin:2px 6px 2px 0;">${e(m ? fullName(m) : 'ID '+id)}${m && m.email ? '<span style="color:var(--ink-soft);font-size:11px;">'+e(m.email)+'</span>' : (m ? '<span style="color:#b45309;font-size:11px;">ไม่มีอีเมล</span>' : '')}<a href="javascript:void(0)" onclick="caneRevDel_('${e(id)}')" style="text-decoration:none;color:#9b1c1c;font-weight:700;" title="เอาออก">✕</a></span>`; }).join('');
+  const opts = (state.members||[]).filter(m=>!cur.includes(String(m.id))).sort((a,b)=>fullName(a).localeCompare(fullName(b),'th')).map(m=>`<option value="${e(m.id)}">${e(fullName(m))} — ${e(m.role||'')}</option>`).join('');
+  return `<div class="field full"><label>ผู้ตรวจสอบ Payment Cane (ก่อนพร้อมส่งเมล)</label>
+    <div style="margin:2px 0 6px;">${chips || '<span style="color:var(--ink-soft);font-size:12.5px;">ยังไม่กำหนด — ถ้าว่าง รายการ Cane จะเข้า "พร้อมส่งเมล" ทันทีที่การเงินกดส่ง (ไม่มีขั้นตรวจสอบ)</span>'}</div>
+    <select onchange="caneRevAdd_(this.value)"><option value="">+ เพิ่มผู้ตรวจสอบ...</option>${opts}</select>
+    <div style="font-size:11.5px;color:var(--ink-soft);margin-top:4px;">คนใดคนหนึ่งในรายชื่อกด "ตรวจสอบแล้ว" ได้ · เมื่อการเงินกดส่ง ระบบจะส่งเมลแจ้งทุกคนในรายชื่อ · ผู้ตรวจสอบต้องไม่ใช่คนที่กดส่งรายการนั้น (Admin ยกเว้น) · ผู้ตรวจสอบเห็นเมนู "ขออนุมัติชำระหนี้" แม้ไม่ใช่บทบาทการเงิน แต่ไม่มีสิทธิ์แก้ข้อมูล</div></div>`;
 }
 function debtSkipInfo_(r){ let h = []; try{ h = JSON.parse(r.historyLog||'[]'); }catch(e){} const x = h.filter(z=>z.action==='skip').pop(); return x ? admEsc_(x.actor||'')+'<br>'+admEsc_(String(x.date||'').slice(0,16)) : '-'; }
 async function debtSkip(id){
@@ -12075,7 +12217,7 @@ async function debtSaveSettings(){
   { const cal = {}, d = state.caneDraft; const timeRe = /^\d{1,2}:\d{2}$/;
     if(d) for(const ymd of Object.keys(d)){ const t = String(d[ymd].times||'').trim(); const bad = t.split(',').map(x=>x.trim()).filter(Boolean).find(x=>!timeRe.test(x)); if(!t || bad){ showToast('เวลาส่งเมลของรอบ '+ymd+' ไม่ถูกต้อง (ใช้รูปแบบ 09:00, 13:00)', 5000); return; } cal[ymd] = { times:t.split(',').map(x=>x.trim()).filter(Boolean).join(', '), note:String(d[ymd].note||'').trim() }; }
     const gm = debtMailList_(g('debt-cane-gm').value), badM = gm.find(x=>!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)); if(badM){ showToast('อีเมลกลุ่มไม่ถูกต้อง: '+badM, 5000); return; }
-    bands.cane = { calendar:cal, year:g('debt-cane-year').value.trim(), times:g('debt-cane-times').value.trim(), subject:g('debt-cane-subj').value.trim(), intro:g('debt-cane-intro').value.trim(), groupMail:gm.join(', ') }; }
+    bands.cane = { calendar:cal, year:g('debt-cane-year').value.trim(), times:g('debt-cane-times').value.trim(), subject:g('debt-cane-subj').value.trim(), intro:g('debt-cane-intro').value.trim(), groupMail:gm.join(', '), reviewers:(state.caneRevDraft || debtBandCfg_('cane').reviewers).map(String) }; }
   for(const k of ['over']){
     const hol = g('debt-'+k+'-hol').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
     const bad = hol.find(x=>!/^\d{4}-\d{2}-\d{2}$/.test(x)); if(bad){ showToast('รูปแบบวันหยุดไม่ถูกต้อง: '+bad+' (ต้องเป็น ปปปป-ดด-วว เช่น 2026-12-31)', 5000); return; }
@@ -12087,7 +12229,7 @@ async function debtSaveSettings(){
   if(v.mailLive && !await confirmBox_('เปิดการส่งเมลจริง', 'ต่อจากนี้เมื่อกดส่งรอบ ระบบจะส่งเมลถึงผู้บริหารจริงตามทะเบียน\n\nยืนยันเปิดใช้ใช่หรือไม่?', 'เปิดส่งจริง', 'approve')) return;
   showBusyOverlay('กำลังบันทึก...');
   const ok = await debtSaveAppSetting_('debtSettings', JSON.stringify(v));
-  hideBusyOverlay(); if(ok) state.caneDraft = null; showToast(ok ? 'บันทึกการตั้งค่าเรียบร้อย' : 'บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง'); render();
+  hideBusyOverlay(); if(ok){ state.caneDraft = null; state.caneRevDraft = null; } showToast(ok ? 'บันทึกการตั้งค่าเรียบร้อย' : 'บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง'); render();
 }
 async function debtExecSave(id){
   const g = k => document.getElementById('debt-x-'+k);
@@ -12101,7 +12243,7 @@ async function debtExecSave(id){
   hideBusyOverlay(); showToast(ok ? 'บันทึกผู้บริหารเรียบร้อย' : 'บันทึกไม่สำเร็จ'); if(ok) state.debtExecEdit = null; render();
 }
 async function debtExecDelete(id){
-  const used = (state.debtApprovals||[]).some(r=>(r.approver1===id||r.approver2===id) && ['รอเจ้าหน้าที่การเงิน','พร้อมส่งเมล','รอผู้บริหารอนุมัติ'].includes(r.status));
+  const used = (state.debtApprovals||[]).some(r=>(r.approver1===id||r.approver2===id) && ['รอเจ้าหน้าที่การเงิน','รอผู้ตรวจสอบ','พร้อมส่งเมล','รอผู้บริหารอนุมัติ'].includes(r.status));
   if(!await confirmBox_('ลบผู้บริหาร', (used ? 'ยังมีคำขอที่ค้างอยู่ที่ระบุท่านนี้เป็นผู้อนุมัติ — แนะนำให้ "ปิดใช้งาน" แทนการลบ\n\n' : '')+'ต้องการลบรายชื่อนี้ใช่หรือไม่?', 'ลบ', 'reject')) return;
   const ok = await debtSaveAppSetting_('debtExecutives', JSON.stringify(debtExecs_().filter(x=>String(x.id)!==String(id))));
   showToast(ok ? 'ลบแล้ว' : 'ลบไม่สำเร็จ'); render();
@@ -12327,6 +12469,7 @@ function regRows_(){
     else if(state.user.companyCodes && state.user.companyCodes.length) docs = docs.filter(d=>state.user.companyCodes.includes(d.companyCode));
   }
   if(state.regCompany!=='all') docs = docs.filter(d=>String(d.companyCode)===String(state.regCompany));
+  docs = yearFilter_(docs);
   const reg = regMap_(), out = [];
   docs.slice().reverse().forEach(d=>{
     let ls = parseSapLines(d).filter(l=>l && (l.fiDoc || l.docSAP || l.text || l.vendor || Number(l.net) || Number(l.base)));
@@ -12426,10 +12569,18 @@ function registerHTML(){
       <td style="${tdTop}font-size:12px;">${e([d.approverBy,d.approver2By,d.approver3By].filter(Boolean).join(', ')||'-')}</td>
       <td style="${tdTop}white-space:nowrap;">${docLink} ${payLink}</td></tr>`;
   }).join('');
-  return `<div class="card reg-card">
+  const regHeader = `
+  <div class="company-header">
+    <label>บริษัท</label>
+    <select onchange="setRegCompany(this.value)">
+      <option value="all" ${state.regCompany==='all'?'selected':''}>ทุกบริษัท</option>
+      ${cos.map(c=>`<option value="${e(c.code)}" ${state.regCompany===c.code?'selected':''}>${e(c.code)} — ${e(c.name)}</option>`).join('')}
+    </select>
+    ${yearSelectHTML_()}
+  </div>`;
+  return regHeader + `<div class="card reg-card">
     <div class="eyebrow">ทะเบียนคุมเอกสาร · รายบรรทัด Document SAP</div>
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0 10px;">
-      <label style="font-size:12px;">บริษัท <select onchange="setRegCompany(this.value)"><option value="all">ทุกบริษัท</option>${cos.map(c=>`<option value="${e(c.code)}" ${state.regCompany===c.code?'selected':''}>${e(c.code)} — ${e(c.name)}</option>`).join('')}</select></label>
       ${chip('nostore','ยังไม่ใส่เลขจัดเก็บ', n(r=>!r.storageNo))}
       ${chip('d7wait','D7 รอใบกำกับจริง', n(r=>r.tax==='D7' && !r.taxRecv))}
       ${chip('d7done','D7 ได้ใบกำกับแล้ว', n(r=>r.tax==='D7' && r.taxRecv))}
