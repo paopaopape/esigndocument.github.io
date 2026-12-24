@@ -978,12 +978,14 @@ function payTypeFromBank_(bankName){
   if(!b) return '';
   return /ไทยพาณิชย์|scb|siam\s*commercial/.test(b) ? '1' : '2';
 }
-function applyPayTypeFromVendor_(radioName, v){
+function applyPayTypeFromVendor_(radioName, v){ applyPayTypeValue_(radioName, v ? payTypeFromBank_(v.bankName) : ''); }
+// a payment type clicked by hand must stop being treated as an auto-suggestion
+document.addEventListener('change', ev=>{ const t = ev.target; if(t && t.type==='radio' && t.name==='payType') document.querySelectorAll('input[type="radio"][name="payType"]').forEach(r=>{ delete r.dataset.auto; }); });
+function applyPayTypeValue_(radioName, want){
   const radios = [...document.querySelectorAll('input[type="radio"][name="'+radioName+'"]')];
   if(!radios.length) return;
   const cur = radios.find(r=>r.checked);
   if(cur && !cur.dataset.auto) return;           // chosen by hand (or already saved on the document)
-  const want = v ? payTypeFromBank_(v.bankName) : '';
   if(!want){ if(cur){ cur.checked = false; delete cur.dataset.auto; } return; }   // no bank info -> drop our earlier suggestion
   const target = radios.find(r=>r.value===want);
   if(!target) return;
@@ -4498,16 +4500,21 @@ function updateSaOwnPayTypeFlags_(){
   for(;;){
     const vEl = document.getElementById('saownsap-vendor-'+i); if(!vEl) break;
     const nEl = document.getElementById('saownsap-vendorname-'+i);
-    const rec = String(vEl.value||'').trim() ? findVendor_(co, String(vEl.value).trim(), nEl ? nEl.value : '') : null;
-    const t = rec ? payTypeFromBank_(rec.bankName) : '';
+    const code = String(vEl.value||'').trim();
+    const rec = code ? findVendor_(co, code, nEl ? nEl.value : '') : null;
+    // a vendor with several accounts: the bank of the account picked on THIS line decides (none picked yet -> unknown, no flag)
+    const multi = code ? vendorAccounts_(co, code, nEl ? nEl.value : '').length > 1 : false;
+    const t = multi ? payTypeFromBank_(vEl.dataset.bank||'') : (rec ? payTypeFromBank_(rec.bankName) : '');
     types.push(t);
     const f = document.getElementById('saownsap-ptflag-'+i); if(f) f.textContent = t;
     i++;
   }
+  const n1 = types.filter(t=>t==='1').length, n2 = types.filter(t=>t==='2').length;
+  // the document's payment type follows the lines' banks unless the user picked it by hand (a hand pick is never overwritten)
+  if(n1||n2) applyPayTypeValue_('payType', n1>=n2 ? '1' : '2');
   const picked = document.querySelector('input[name="payType"]:checked');
   let ref = picked && (picked.value==='1' || picked.value==='2') ? picked.value : '';
-  const fromPick = !!ref;
-  const n1 = types.filter(t=>t==='1').length, n2 = types.filter(t=>t==='2').length;
+  const fromPick = !!ref && !picked.dataset.auto;
   if(!ref && n1 && n2) ref = n1 >= n2 ? '1' : '2';          // no type picked yet: the majority is "normal", the minority gets flagged
   const label = { '1':'Direct (1)', '2':'Media (2)' };
   box.querySelectorAll('tr.saown-ptwarn').forEach(tr=>{
